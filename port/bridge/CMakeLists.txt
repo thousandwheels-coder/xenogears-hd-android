@@ -46,6 +46,8 @@ if(ANDROID)
 	endif()
 	set_target_properties(xeno_bridge PROPERTIES OUTPUT_NAME "xeno_bridge.android.${XENO_ANDROID_ARCH}")
 	target_link_options(xeno_bridge PRIVATE -Wl,--gc-sections -Wl,-z,max-page-size=16384)
+	# The movie subtitles' log lines (xeno_session.cpp, tag "xenosubs").
+	target_link_libraries(xeno_bridge PRIVATE log)
 elseif(UNIX AND NOT APPLE)
 	set_target_properties(xeno_bridge PROPERTIES OUTPUT_NAME "xeno_bridge.linux.${CMAKE_SYSTEM_PROCESSOR}")
 endif()
