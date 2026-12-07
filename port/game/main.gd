@@ -41,6 +41,10 @@ extends Node3D
 ##   pack: how dark; 1 black as the game's, the default)  pixelsmooth=0 (a sprite's pieces without a pack picture in square
 ##   texels, as before; default: their steps as slopes)  shadow_size= shadow_filter= shadow_blur= shadow_splits=
 ##   shadow_distance= (the sun's shadow map, Godot's defaults and 40)
+##   compass=<0..1> compass_cluts=x:y:depth,... (the field's compass pushed to the window's right edge on a wide screen; 0 in place)
+##   hdwait=1 (the frame waits for the pack's pictures it draws), soundlead=<N> (the sound's lead: 3 on Android, else 1)
+##   Android (touch screen): touch=auto|1|0, touch_alpha=, touch_size=, touch_haptic=<ms>, touch_safe=1 (touch_pad.gd); the
+##   words of XenogearsHD/args.txt on the phone are taken as if they followed Play.cmd
 ## A new game is map=4; ff=8000 plays the opening through with Cross to Fei's room (map 14). boot=1 starts the console as
 ## a player does: the kernel's notice, the opening movie, the title (New Game from there).
 ## Every screen is drawn from the core's frames: the field, the battle, the world map (its 216-line screen: the camera's
@@ -98,6 +102,10 @@ const RUSSIAN_DISC := "games_ru/xenogears_rus_xz.CUE"
 ## L2, R2, Select, Start (SDL's gamecontrollerdb maps that kind so). Its pad and stick come as directions either way.
 const RAW_PAD := {0: "triangle", 1: "circle", 2: "cross", 3: "square", 4: "l1", 5: "r1", 6: "l2", 7: "r2", 8: "select", 9: "start"}
 const RAW_DIRECTIONS := {JOY_BUTTON_DPAD_UP: "up", JOY_BUTTON_DPAD_DOWN: "down", JOY_BUTTON_DPAD_LEFT: "left", JOY_BUTTON_DPAD_RIGHT: "right"}
+## Android: Godot's Android input already numbers every gamepad's buttons the standard way (A=0, B=1, X=2, Y=3, Select=4,
+## Start=6, L1=9, R1=10, d-pad 11-14), but under its fallback mapping, so is_joy_known() says false and RAW_PAD (made for
+## a DragonRise pad) would scramble them. On Android the standard table is used, plus L2/R2 as digital buttons (15, 16).
+const JOY_ANDROID_TRIGGERS := {15: "l2", 16: "r2"}
 # render_mode and alpha per blend mode (xeno_session.h EBlend): opaque, B/2+F/2, B+F, B-F, B+F/4.
 const BLENDS := [
 	["", ""],
@@ -209,6 +217,8 @@ var upload_usec_longest := 0
 ## the sound's lead, process_started) and is built again with them. hdsync=0 draws VRAM's texels until they are ready
 ## (the earlier rule, for comparisons). A picture once loaded stays for the session (textures is never thinned for them).
 var hd_sync := true
+## hdwait=1: the frame always waits for the pack's pictures it draws (no VRAM texels meanwhile), at the cost of a longer frame when they load slowly.
+var hd_wait := false
 ## alias=0: no pictures found by content (FSession::SetAliasIndex, SetAliasTable) - only the pack's own names, for comparisons.
 ## alias_index=<file>: the index elsewhere (the mod folder's data\). alias_table=<csv>: the table of what the index found,
 ## hashes only (data/sprite_alias_table.csv, asked first; a build without the index has only it). alias_record=<csv>:
@@ -227,6 +237,17 @@ var root_folder := ""
 var unattended := false
 ## The game could not start and says why in the window (_fail_in_window); closing it ends the process with code 2.
 var failed_to_start := false
+## Android (the port to phones): the mod folder in the phone's shared storage, the gamepad's Select chords, the touch menu.
+var ON_ANDROID := OS.has_feature("android")
+const ANDROID_ROOT := "/storage/emulated/0/XenogearsHD"
+## Waiting for the "all files" access (Android 11+): the scene restarts once it is granted (_notification).
+var android_waiting_access := false
+## A Select chord was used: the pads stay unread by the game until every button is let go (no Select or L1 leaks in).
+var pad_muted := false
+var touch_layer: CanvasLayer
+var touch_menu: VBoxContainer
+## The on-screen pad (touch_pad.gd): its buttons join the keyboard's and the gamepads' in _held().
+var touch_pad: Control
 ## The pack's folder was missing or empty: the original's pictures, said once the game runs.
 var pack_missing := false
 ## The movies' replacements (_follow_movie): movies=<folder>, in it <disc>/<NN>.ogv as the bridge names the movie
@@ -292,13 +313,20 @@ var hd := true
 var hd_sprites := true
 const HD_NAMES := ["выкл", "окружение", "вкл"]
 var blob := true
+## The compass (field): pushed toward the window's right edge in widescreen. compass=<0..1> (args.txt on Android):
+## 0 where the game puts it (inside the centred 320 x 224), 1 (default) as far from the window's edge as from the 320's.
+var compass_edge := 1.0
+## Which 2D pieces are the compass's, by CLUT: compass_cluts=x:y:depth,... (args.txt; depth -1: any). By default the dial
+## (0:251:1), its shadow (256:242:0), the letters N/E/S/O and the needle (256:245:0, F6 report on map 35). 8 at most.
+var compass_cluts := PackedFloat32Array()
+var compass_count := 0
 ## The characters' sprites are drawn 3 % nearer the camera than where they stand (xeno_session.cpp, BuildWorld: Nearer =
 ## 0.97), so the floor never covers their lower rows; on screen nothing moves, but in 3D their feet float in front of the
 ## floor and the sun's shadow of them starts beside the feet. In the sun's shadow pass the sprites' pieces (the only
 ## quads with the normal Facing, PushViewQuadAt) go back to where they stand: their shadow starts at their feet.
 ## The bridge also gives each piece its character's feet (CUSTOM3): there the character turns to face the sun, so its
 ## shadow keeps the sprite's width at every angle of the camera.
-## spriteshadow=0: as before, for comparisons.
+## spriteshadow=0 (args.txt on Android): as before, for comparisons.
 const SPRITE_NEARER := 0.97
 var sprite_shadow_fix := true
 ## The scenery's polygons the PS1 leaves undrawn this frame (the camera does not see them: off screen, a back face) still
@@ -306,7 +334,7 @@ var sprite_shadow_fix := true
 ## their whole model is undrawn, hidden by its script or off screen) and the world shader keeps them in the sun's shadow
 ## pass only, collapsed everywhere else. Without them a building's walls and roof cast their shadow or not as the camera
 ## turns. shadowcasters=1 (the default): the polygons undrawn alone; 2: whole models too (a model its script hides would
-## cast a ghost's shadow); 0: none, as before.
+## cast a ghost's shadow); 0: none, as before (args.txt on Android).
 var shadow_casters := 1
 ## A battle's shadows (the game's black copies of its sprites flattened on the floor) drawn soft: how dark at most, the
 ## share of the floor's light taken away in linear light (battleshadow=; the game's own is all of it, opaque, in steps;
@@ -389,6 +417,9 @@ var sound_player: AudioStreamPlayer
 var sound_playback: AudioStreamGeneratorPlayback
 var sound_room := 0
 var sound_lead := 0
+## soundlead=<N> (args.txt on Android): the sound made N times the bridge's lead ahead (4 vertical blanks, 67 ms, each).
+## A phone's frames stall longer (HD pictures loading, shaders, the system): 3 on Android (200 ms), 1 elsewhere.
+var sound_lead_scale := 1
 var sound_pushed := 0
 ## Underruns of the playbacks before this one (a state loaded starts the playback anew).
 var skips_before := 0
@@ -532,6 +563,9 @@ func _ready() -> void:
 	for arg in OS.get_cmdline_user_args():
 		var pair := arg.split("=", true, 1)
 		args[pair[0]] = pair[1] if pair.size() > 1 else "1"
+	# Android: no command line; the folder XenogearsHD in the phone's storage plays the part of the mod folder (_android_args).
+	if ON_ANDROID and not _android_args(args):
+		return
 	unattended = args.has("script") or args.has("script_file") or args.has("shot") or args.has("quit_after") or args.has("story_shots")
 	# Every relative location on the command line is under one root: root=<folder>, by default the xeno_port folder (the
 	# development tree); the mod folder's batch gives its own (games, pack, saves, states, alias_index, movies under it).
@@ -575,6 +609,19 @@ func _ready() -> void:
 	shadow_casters = clampi(int(args.get("shadowcasters", "1")), 0, 2)
 	battle_shadow_alpha = clampf(float(args.get("battleshadow", "1.0")), 0.0, 1.0)
 	pixel_smooth = args.get("pixelsmooth", "1") != "0"
+	compass_edge = clampf(float(args.get("compass", "1")), 0.0, 1.0)
+	compass_cluts.resize(32)
+	compass_cluts.fill(-9.0)
+	compass_count = 0
+	for entry in String(args.get("compass_cluts", "0:251:1,256:242:0,256:245:0")).split(",", false):
+		var parts := entry.split(":")
+		if parts.size() < 2 or compass_count >= 8:
+			continue
+		compass_cluts[compass_count * 4] = float(parts[0])
+		compass_cluts[compass_count * 4 + 1] = float(parts[1])
+		compass_cluts[compass_count * 4 + 2] = float(parts[2]) if parts.size() > 2 else -1.0
+		compass_count += 1
+	print("xeno: compass edge %.2f, cluts %s" % [compass_edge, compass_cluts.slice(0, compass_count * 4)])
 	pack_path = _from_root(args.get("pack", PACK))
 	alias_on = args.get("alias", "1") != "0"
 	alias_index = _from_root(args.get("alias_index", ALIAS_INDEX))
@@ -649,6 +696,7 @@ func _ready() -> void:
 	save_state_path = _from_root(args["savestate"]) if args.has("savestate") else ""
 	log_frames = args.has("log")
 	hd_sync = args.get("hdsync", "1") != "0"
+	hd_wait = args.get("hdwait", "0") == "1"
 	if args.has("hdlog"):
 		hd_log = FileAccess.open(_from_root(args["hdlog"]), FileAccess.WRITE)
 		hd_log.store_line("usec,game_frame,pass,waiting,sprite_pieces,sprite_hd,sprite_partial,sprite_vram,sprite_waiting,screen_textured,screen_hd,screen_waiting,loading_pages,loading_pictures,sync_loaded,sync_usec")
@@ -798,6 +846,7 @@ func _ready() -> void:
 		live_actions.append([int(float(pair[0]) * 1e6), pair[1] if pair.size() > 1 else ""])
 	gap_report_usec = int(float(args.get("gap_ms", "0")) * 1000.0)
 	want_sound = script_steps.is_empty() and shot_path.is_empty() and args.get("sound", "1") != "0"
+	sound_lead_scale = clampi(int(args.get("soundlead", "3" if ON_ANDROID else "1")), 1, 10)
 	# pads=0 (live checks): the gamepads are not read (a stray press would skip a movie being measured).
 	pads_read = args.get("pads", "1") != "0"
 	notes_shown = (script_steps.is_empty() and shot_path.is_empty()) or args.get("notes", "0") == "1"
@@ -817,6 +866,9 @@ func _ready() -> void:
 	disc_note.position = Vector2(16, 48)
 	layer.add_child(disc_note)
 	_build_cheat_panel()
+	if ON_ANDROID or DisplayServer.is_touchscreen_available():
+		_build_touch_pad(args)
+		_build_touch_menu()
 	_warm_up()
 
 
@@ -882,7 +934,7 @@ func _warm_up() -> void:
 ## longest stall the game's clock rides through (4 vertical blanks), so a stall the game takes in its stride the sound
 ## does too, and after a longer one both drop the same time and stay in step.
 func _start_sound() -> void:
-	sound_lead = core.sound_lead_frames()
+	sound_lead = core.sound_lead_frames() * sound_lead_scale
 	var generator := AudioStreamGenerator.new()
 	generator.mix_rate_mode = AudioStreamGenerator.MIX_RATE_CUSTOM
 	generator.mix_rate = core.sound_rate()
@@ -1292,7 +1344,9 @@ func _load_pictures_now() -> bool:
 		return false
 	var started := Time.get_ticks_usec()
 	# Live play waits within a quarter of the sound's lead from the process's start; scripted runs wait for all.
-	var until := process_started + sound_lead * 250000 / core.sound_rate() if script_steps.is_empty() and sound_lead > 0 else 0
+	var until := process_started + (sound_lead / sound_lead_scale) * 250000 / core.sound_rate() if script_steps.is_empty() and sound_lead > 0 else 0
+	if hd_wait:
+		until = 0
 	var loaded := false
 	for key in now:
 		var entry: Array = loading[key]
@@ -1663,14 +1717,20 @@ func _set_texture(key: String, image: Image) -> void:
 func _unhandled_key_input(event: InputEvent) -> void:
 	if not event.is_pressed() or event.is_echo():
 		return
-	var key := (event as InputEventKey).physical_keycode
+	if _hotkey((event as InputEventKey).physical_keycode):
+		get_viewport().set_input_as_handled()
+
+
+## A shell's key (F1-F11), from the keyboard, a gamepad's Select chord or the touch menu: whether it was taken.
+func _hotkey(key: Key) -> bool:
+	if failed_to_start:
+		return false
 	if key == KEY_F1 or (cheat_open and key == KEY_ESCAPE):
 		_toggle_cheat_panel()
-		get_viewport().set_input_as_handled()
-		return
+		return true
 	if cheat_open and key != KEY_F11:
 		# While the panel is open the game stands: F4, F5, F9 wait for it to close.
-		return
+		return false
 	match key:
 		KEY_F4:
 			var error := _cheat("win")
@@ -1693,6 +1753,9 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		KEY_F11:
 			var full := DisplayServer.window_get_mode() == DisplayServer.WINDOW_MODE_FULLSCREEN
 			DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED if full else DisplayServer.WINDOW_MODE_FULLSCREEN)
+		_:
+			return false
+	return true
 
 
 ## F5: the game now as a save state in the states folder (only where the player has control, as the core allows).
@@ -2027,6 +2090,18 @@ func _fail_in_window(text: String) -> void:
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_WM_CLOSE_REQUEST and failed_to_start:
 		get_tree().quit(2)
+	# Android: back from the system's "all files access" screen; the game starts again if it was granted.
+	if what == NOTIFICATION_APPLICATION_RESUMED and android_waiting_access and _android_storage_ok():
+		android_waiting_access = false
+		get_tree().call_deferred("reload_current_scene")
+	# Android's Back gesture / button: closes the cheat panel, else opens or closes the touch menu (never quits the game).
+	if what == NOTIFICATION_WM_GO_BACK_REQUEST:
+		if failed_to_start:
+			get_tree().quit(2)
+		elif cheat_open:
+			_toggle_cheat_panel()
+		elif touch_menu != null:
+			touch_menu.visible = not touch_menu.visible
 
 
 ## The pack as one zip, read in place (no 385,000 files to unpack): pack=<file>.zip, or <pack>.zip beside where the folder
@@ -2277,6 +2352,8 @@ func _input(event: InputEvent) -> void:
 	# Gamepads in the log (%APPDATA%/Godot/app_userdata/Xeno Port/logs): what each button and stick reports, to map them.
 	if event is InputEventJoypadButton and event.pressed:
 		print("xeno: pad %d button %d" % [event.device, event.button_index])
+		if _pad_chord(event):
+			get_viewport().set_input_as_handled()
 	elif event is InputEventJoypadMotion and absf(event.axis_value) > 0.5:
 		print("xeno: pad %d axis %d %.2f" % [event.device, event.axis, event.axis_value])
 
@@ -2292,8 +2369,13 @@ func _held() -> int:
 	for key in KEYS:
 		if Input.is_physical_key_pressed(key):
 			held |= 1 << PAD[KEYS[key]]
-	for device in (Input.get_connected_joypads() if pads_read else []):
-		var buttons: Dictionary = JOY if Input.is_joy_known(device) else RAW_PAD.merged(RAW_DIRECTIONS)
+	if touch_pad != null:
+		held |= touch_pad.take()
+	if pad_muted and not _any_pad_button():
+		pad_muted = false
+	for device in (Input.get_connected_joypads() if pads_read and not pad_muted else []):
+		var standard := ON_ANDROID or Input.is_joy_known(device)
+		var buttons: Dictionary = (JOY.merged(JOY_ANDROID_TRIGGERS) if ON_ANDROID else JOY) if standard else RAW_PAD.merged(RAW_DIRECTIONS)
 		for button in buttons:
 			if Input.is_joy_button_pressed(device, button):
 				held |= 1 << PAD[buttons[button]]
@@ -2302,8 +2384,8 @@ func _held() -> int:
 		if stick.x > 0.5: held |= 1 << PAD.right
 		if stick.y < -0.5: held |= 1 << PAD.up
 		if stick.y > 0.5: held |= 1 << PAD.down
-		if Input.is_joy_known(device) and Input.get_joy_axis(device, JOY_AXIS_TRIGGER_LEFT) > 0.5: held |= 1 << PAD.l2
-		if Input.is_joy_known(device) and Input.get_joy_axis(device, JOY_AXIS_TRIGGER_RIGHT) > 0.5: held |= 1 << PAD.r2
+		if standard and Input.get_joy_axis(device, JOY_AXIS_TRIGGER_LEFT) > 0.5: held |= 1 << PAD.l2
+		if standard and Input.get_joy_axis(device, JOY_AXIS_TRIGGER_RIGHT) > 0.5: held |= 1 << PAD.r2
 	return held
 
 
@@ -2380,6 +2462,9 @@ func _flat_material(blend: int, texture: String, run: int, vram_source: int, par
 	material.shader = _flat_shader(source, blend, part)
 	material.set_shader_parameter("vram", vram_textures[clampi(vram_source, 0, VRAM_SOURCES - 1)])
 	material.set_shader_parameter("screen", Vector2(screen_size))
+	material.set_shader_parameter("compass_edge", compass_edge)
+	material.set_shader_parameter("compass_cluts", compass_cluts)
+	material.set_shader_parameter("compass_count", compass_count)
 	if source == "hd":
 		material.set_shader_parameter("hd", _texture(texture))
 		material.set_shader_parameter("alpha_any", texture.ends_with(".bc7") or texture.ends_with(".png"))
@@ -2494,6 +2579,11 @@ uniform sampler2D kinds : hint_default_white, filter_nearest, repeat_disable;
 uniform vec2 screen = vec2(320.0, 224.0);
 uniform vec4 area = vec4(-1.0);
 varying flat vec4 area_px;
+// The compass moved toward the window's right edge (0: in place, 1: as far from the edge as from the 320's).
+uniform float compass_edge = 0.0;
+// The compass's pieces by CLUT: x, y, depth (-1 any) each (compass_cluts).
+uniform vec4 compass_cluts[8];
+uniform int compass_count = 0;
 
 void vertex() {
 	// CUSTOM0 packs C0 and C1 (xeno_core.cpp, AddFlatSurface): page x + 1024 page y, clut x + 1024 clut y,
@@ -2509,7 +2599,24 @@ void vertex() {
 	vec2 size = 2.0 / abs(vec2(SCREEN_MATRIX[0][0], SCREEN_MATRIX[1][1]));
 	float scale = size.y / screen.y;
 	vec2 at = clut.z > 0.5 ? vec2(VERTEX.x / screen.x * size.x, VERTEX.y * scale) : vec2(size.x * 0.5 + (VERTEX.x - screen.x * 0.5) * scale, VERTEX.y * scale);
-	area_px = (area.z > area.x && clut.z < 0.5)
+	// The compass's pieces (sprites/ai/redraw/gaps_1115/compass_frame.py): the dial, CLUT (0, 251) at depth 1; its
+	// shadow, CLUT (256, 242) at depth 0. Shifted right by the side band (all of it at compass_edge 1), unclipped.
+	bool compass = false;
+	if (compass_edge > 0.0 && clut.z < 0.5 && VERTEX.x > screen.x * 0.5) {
+		for (int i = 0; i < 8; i++) {
+			if (i >= compass_count) {
+				break;
+			}
+			vec4 c = compass_cluts[i];
+			if (abs(clut.x - c.x) < 0.5 && abs(clut.y - c.y) < 0.5 && (c.z < 0.0 || abs(look.z - c.z) < 0.5)) {
+				compass = true;
+			}
+		}
+	}
+	if (compass) {
+		at.x += max(size.x - screen.x * scale, 0.0) * 0.5 * compass_edge;
+	}
+	area_px = (area.z > area.x && clut.z < 0.5 && !compass)
 		? vec4(size.x * 0.5 + (area.x - screen.x * 0.5) * scale, area.y * scale, size.x * 0.5 + (area.z - screen.x * 0.5) * scale, area.w * scale)
 		: vec4(-1e9, -1e9, 1e9, 1e9);
 	VERTEX = at;
@@ -3134,3 +3241,193 @@ func _fill_cheat_items() -> void:
 
 func _exit_tree() -> void:
 	_close_hd_log()
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Android (the port to phones; nothing here runs on Windows or Linux unless a touchscreen is there for the touch menu).
+# ---------------------------------------------------------------------------------------------------------------------
+
+## The mod folder's Play.cmd arguments, for a phone: everything under /storage/emulated/0/XenogearsHD (Games, pack, data,
+## movies, saves, states, reports), plus the words of XenogearsHD/args.txt (as after Play.cmd: "lang=en turbo=2 boot=0").
+## False (and a screen that says why) while the storage cannot be read: the "all files" access is asked for first.
+func _android_args(args: Dictionary) -> bool:
+	_choose_ui(args, "")
+	if not _android_storage_ok():
+		android_waiting_access = true
+		OS.request_permissions()
+		if not get_tree().on_request_permissions_result.is_connected(_android_permission_result):
+			get_tree().on_request_permissions_result.connect(_android_permission_result)
+		_fail_in_window("Xenogears HD needs access to the phone's files to read your disc image and the HD pack.\n\n"
+			+ "Allow \"All files access\" (Settings > Apps > Special access > All files access > Xenogears HD), then come back to the game.\n\n"
+			+ "The disc images must be in the Games folder.\n\n"
+			+ "Folder: " + ANDROID_ROOT)
+		return false
+	var defaults := {"root": ANDROID_ROOT, "games": "Games", "lang": "auto", "pack": "pack",
+		"alias_table": "data/sprite_alias_table.csv", "alias_index": "data/sprite_alias_index.bin", "movies": "movies",
+		"saves": "saves", "states": "states", "reports": "reports", "boot": "1",
+		# On a phone the scenery's whole undrawn models cast their shadows too (shadowcasters=2). A line in args.txt
+		# (shadowcasters=1) still overrides it.
+		"shadowcasters": "2"}
+	var extra := FileAccess.get_file_as_string(ANDROID_ROOT.path_join("args.txt"))
+	for line in extra.split("\n"):
+		for word in line.get_slice("#", 0).strip_edges().split(" ", false):
+			var pair := word.split("=", true, 1)
+			args[pair[0]] = pair[1] if pair.size() > 1 else "1"
+	for key in defaults:
+		if not args.has(key):
+			args[key] = defaults[key]
+	for folder in ["Games", "pack", "data", "saves", "states"]:
+		DirAccess.make_dir_recursive_absolute(ANDROID_ROOT.path_join(folder))
+	# The alias table ships inside the APK (res://data); the core reads plain files, so it is copied out once.
+	var table := ANDROID_ROOT.path_join("data/sprite_alias_table.csv")
+	if not FileAccess.file_exists(table) and FileAccess.file_exists("res://data/sprite_alias_table.csv"):
+		var source := FileAccess.open("res://data/sprite_alias_table.csv", FileAccess.READ)
+		var target := FileAccess.open(table, FileAccess.WRITE)
+		if source != null and target != null:
+			target.store_buffer(source.get_buffer(source.get_length()))
+	print("xeno: android, args ", args)
+	return true
+
+
+func _android_storage_ok() -> bool:
+	if "android.permission.MANAGE_EXTERNAL_STORAGE" in OS.get_granted_permissions():
+		return true
+	# Some Godot builds do not list that permission, or it was given with appops. The root of the phone is listable
+	# without it (Android shows the folders), so only a file the app did not make itself proves the access: without
+	# the access, the discs copied from a PC are invisible and the Games folder looks empty.
+	var games := ANDROID_ROOT.path_join("Games")
+	return DirAccess.get_files_at(games).size() > 0 or DirAccess.get_directories_at(games).size() > 0
+
+
+func _android_permission_result(_permission: String, granted: bool) -> void:
+	if granted and android_waiting_access and _android_storage_ok():
+		android_waiting_access = false
+		get_tree().call_deferred("reload_current_scene")
+
+
+## Select held + a button: the keyboard's F keys on a gamepad (phones have no keyboard).
+##   Select+Start F1 cheat panel   Select+L1 F5 save state   Select+R1 F9 load newest state
+##   Select+Triangle(Y) F3 HD pack   Select+Cross(A) F2 light   Select+Square(X) F7 dark places   Select+Circle(B) F8 flashes
+##   Select+Up turbo always x1 / x2 / x4   Select+Down F4 win the battle   Guide button: F1 too
+func _pad_chord(event: InputEventJoypadButton) -> bool:
+	if event.button_index == JOY_BUTTON_GUIDE:
+		pad_muted = true
+		return _hotkey(KEY_F1)
+	if event.button_index == JOY_BUTTON_BACK or not Input.is_joy_button_pressed(event.device, JOY_BUTTON_BACK):
+		return false
+	var chords := {JOY_BUTTON_START: KEY_F1, JOY_BUTTON_LEFT_SHOULDER: KEY_F5, JOY_BUTTON_RIGHT_SHOULDER: KEY_F9,
+		JOY_BUTTON_Y: KEY_F3, JOY_BUTTON_A: KEY_F2, JOY_BUTTON_X: KEY_F7, JOY_BUTTON_B: KEY_F8, JOY_BUTTON_DPAD_DOWN: KEY_F4}
+	if event.button_index == JOY_BUTTON_DPAD_UP:
+		pad_muted = true
+		_next_turbo()
+		return true
+	if not chords.has(event.button_index):
+		return false
+	pad_muted = true
+	return _hotkey(chords[event.button_index])
+
+
+func _any_pad_button() -> bool:
+	for device in Input.get_connected_joypads():
+		for button in JOY_BUTTON_SDL_MAX:
+			if Input.is_joy_button_pressed(device, button):
+				return true
+	return false
+
+
+## Turbo always: x1, x2, x4 in turn (as the F1 panel's choice).
+func _next_turbo() -> void:
+	turbo_always = {1: 2, 2: 4}.get(turbo_always, 1)
+	_show_note("Turbo x%d" % turbo_always)
+
+
+## A small button in the top right corner; tapped, a column of the shell's keys (the phone's touch screen has no F keys).
+## Android's Back opens and closes it too.
+func _build_touch_menu() -> void:
+	touch_layer = CanvasLayer.new()
+	touch_layer.layer = 95
+	add_child(touch_layer)
+	var open := Button.new()
+	open.text = "≡"
+	open.focus_mode = Control.FOCUS_NONE
+	open.modulate = Color(1, 1, 1, 0.35)
+	open.add_theme_font_size_override("font_size", 28)
+	open.custom_minimum_size = Vector2(64, 64)
+	open.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	open.offset_left = -80
+	open.offset_right = -16
+	open.offset_top = 12
+	open.offset_bottom = 76
+	touch_layer.add_child(open)
+	touch_menu = VBoxContainer.new()
+	touch_menu.visible = false
+	touch_menu.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	touch_menu.offset_left = -300
+	touch_menu.offset_right = -20
+	touch_menu.offset_top = 84
+	touch_menu.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	touch_layer.add_child(touch_menu)
+	open.pressed.connect(func(): touch_menu.visible = not touch_menu.visible)
+	var entries := [
+		["Panel (cheats, settings)", KEY_F1], ["Quick save", KEY_F5], ["Load newest save", KEY_F9],
+		["HD pack", KEY_F3], ["Light", KEY_F2], ["Dark places", KEY_F7], ["Battle flashes", KEY_F8],
+		["Turbo x1 / x2 / x4", KEY_NONE], ["Win the battle", KEY_F4], ["Frame report (F6)", KEY_F6]]
+	for entry in entries:
+		var button := Button.new()
+		button.text = entry[0]
+		button.focus_mode = Control.FOCUS_NONE
+		button.custom_minimum_size = Vector2(280, 56)
+		button.add_theme_font_size_override("font_size", 22)
+		var key: Key = entry[1]
+		button.pressed.connect(func():
+			touch_menu.visible = false
+			if key == KEY_NONE:
+				_next_turbo()
+			else:
+				_hotkey(key))
+		touch_menu.add_child(button)
+	if touch_pad != null:
+		var mode_button := Button.new()
+		mode_button.text = "Touch controls: " + touch_pad.mode_label()
+		mode_button.focus_mode = Control.FOCUS_NONE
+		mode_button.custom_minimum_size = Vector2(280, 56)
+		mode_button.add_theme_font_size_override("font_size", 22)
+		mode_button.pressed.connect(func():
+			touch_pad.cycle_mode()
+			mode_button.text = "Touch controls: " + touch_pad.mode_label()
+			_save_touch_mode())
+		touch_menu.add_child(mode_button)
+
+
+## The on-screen pad (touch_pad.gd), under the touch menu's layer. touch=auto|1|0 in args.txt (auto: shown while no gamepad is
+## connected); without it the choice made in the touch menu (touch.txt beside args.txt) stands, else auto.
+## touch_alpha=<0.05..1> (0.4), touch_size=<0.5..1.6> (1), touch_haptic=<ms> (12, 0: no vibration), touch_safe=1 (keep clear
+## of the screen's cut-outs, equally on both sides).
+func _build_touch_pad(args: Dictionary) -> void:
+	var pad_layer := CanvasLayer.new()
+	pad_layer.layer = 90
+	add_child(pad_layer)
+	touch_pad = load("res://touch_pad.gd").new()
+	touch_pad.bits = PAD
+	touch_pad.host = self
+	touch_pad.alpha = clampf(float(args.get("touch_alpha", "0.4")), 0.05, 1.0)
+	touch_pad.scale_factor = clampf(float(args.get("touch_size", "1.0")), 0.5, 1.6)
+	touch_pad.haptic_ms = maxi(0, int(args.get("touch_haptic", "12")))
+	touch_pad.use_safe_area = str(args.get("touch_safe", "0")) == "1"
+	var mode := "auto"
+	var kept := FileAccess.get_file_as_string(ANDROID_ROOT.path_join("touch.txt")).strip_edges() if ON_ANDROID else ""
+	if kept in ["auto", "on", "off"]:
+		mode = kept
+	if args.has("touch"):
+		mode = {"1": "on", "on": "on", "0": "off", "off": "off"}.get(str(args["touch"]), "auto")
+	touch_pad.mode = mode
+	pad_layer.add_child(touch_pad)
+
+
+func _save_touch_mode() -> void:
+	if not ON_ANDROID:
+		return
+	var file := FileAccess.open(ANDROID_ROOT.path_join("touch.txt"), FileAccess.WRITE)
+	if file != null:
+		file.store_string(touch_pad.mode + "\n")
+

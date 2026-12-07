@@ -59,3 +59,15 @@ __pycache__/
 *.jpeg
 *.webp
 !docs/img/*.png
+
+# Android build: the tools it downloads, the APK, the library, the alias table copied for the APK, the signing key
+android/work/
+android/*.apk
+*.keystore
+*.jks
+port/game/bin/*.so
+port/game/data/
+# The Android icon (the pictures rule above would hide it)
+!port/game/icon.png
+!port/game/icon_foreground.png
+!port/game/icon_background.png

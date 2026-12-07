@@ -125,7 +125,17 @@ namespace Xeno
 
 		EDiscKind KindOfRelease(EDiscRelease Release)
 		{
-			return Release == EDiscRelease::UsaDisc1 ? EDiscKind::UsaDisc1 : Release == EDiscRelease::UsaDisc2 ? EDiscKind::UsaDisc2 : EDiscKind::Other;
+			// The undub's discs (and the French translation's with the Japanese voices) play as the USA's: the same game, the
+			// movies' sound and subtitles their own (FGameSession, VoiceDisc and MovieSubtitles).
+			if (Release == EDiscRelease::UsaDisc1 || Release == EDiscRelease::UndubDisc1)
+			{
+				return EDiscKind::UsaDisc1;
+			}
+			if (Release == EDiscRelease::UsaDisc2 || Release == EDiscRelease::UndubDisc2)
+			{
+				return EDiscKind::UsaDisc2;
+			}
+			return EDiscKind::Other;
 		}
 	}
 

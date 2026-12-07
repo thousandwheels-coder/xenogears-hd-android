@@ -5,13 +5,21 @@ config_version=5
 
 config/name="Xeno Port"
 run/main_scene="res://main.tscn"
+config/icon="res://icon.png"
 config/features=PackedStringArray("4.7", "Forward Plus")
+; Android: the Back gesture opens the touch menu instead of quitting (main.gd, _notification).
+config/quit_on_go_back=false
 
 [display]
 
 window/size/viewport_width=1280
 window/size/viewport_height=720
+window/handheld/orientation=4
+window/energy_saving/keep_screen_on=true
 
 [rendering]
 
 renderer/rendering_method="forward_plus"
+; Phones: Godot's Mobile renderer (lighter on Adreno; no SSAO). Put "forward_plus" here to try the PC's look.
+renderer/rendering_method.mobile="forward_plus"
+textures/vram_compression/import_etc2_astc=true

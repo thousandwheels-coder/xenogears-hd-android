@@ -16,8 +16,12 @@ file(GLOB_RECURSE CORE_SOURCES CONFIGURE_DEPENDS "${WELTALL}/Source/WeltallCore/
 add_library(WeltallCore STATIC ${CORE_SOURCES} "${WELTALL}/Tests/Support/NewGameParty.cpp")
 target_include_directories(WeltallCore PUBLIC "${WELTALL}/Source/WeltallCore/Public" "${WELTALL}/Tests" PRIVATE "${WELTALL}/Source/WeltallCore/Private")
 # No RTTI stays the core's own (and the session's, which only talks to it): godot-cpp's classes need RTTI (Wrapped uses dynamic_cast).
+if(MSVC)
 target_compile_options(WeltallCore PUBLIC /EHs-c- /utf-8 /permissive- /MP /Z7 PRIVATE /GR- /W4 /WX)
-set_source_files_properties(src/xeno_session.cpp src/xeno_translation.cpp src/xeno_discs.cpp PROPERTIES COMPILE_OPTIONS /GR-)
+else()
+target_compile_options(WeltallCore PUBLIC -fno-exceptions PRIVATE -fno-rtti)
+endif()
+set_source_files_properties(src/xeno_session.cpp src/xeno_translation.cpp src/xeno_discs.cpp PROPERTIES COMPILE_OPTIONS $<IF:$<CXX_COMPILER_ID:MSVC>,/GR-,-fno-rtti>)
 # The session reads the core's own layout of the game state's records (Game/GameStateLayout.h, a header of its private sources).
 set_property(SOURCE src/xeno_session.cpp APPEND PROPERTY INCLUDE_DIRECTORIES "${WELTALL}/Source/WeltallCore/Private")
 target_compile_definitions(WeltallCore PUBLIC _HAS_EXCEPTIONS=0 WELTALLCORE_API=)
@@ -25,9 +29,26 @@ target_compile_definitions(WeltallCore PUBLIC _HAS_EXCEPTIONS=0 WELTALLCORE_API=
 # bc7decomp (MIT or public domain, third_party/bc7decomp/SOURCE.txt) decodes the pack's BC7 pictures.
 add_library(xeno_bridge SHARED src/register_types.cpp src/xeno_core.cpp src/xeno_session.cpp src/xeno_translation.cpp src/xeno_discs.cpp third_party/bc7decomp/bc7decomp.cpp)
 target_link_libraries(xeno_bridge PRIVATE godot::cpp WeltallCore)
+if(MSVC)
 target_compile_options(xeno_bridge PRIVATE /W3 /MP)
 # Symbols in Release too (/Z7 in the objects, the PDB beside the build): crashes inside Godot need them.
 target_link_options(xeno_bridge PRIVATE /DEBUG /OPT:REF /OPT:ICF)
+endif()
+set_target_properties(WeltallCore PROPERTIES POSITION_INDEPENDENT_CODE ON)
+set_target_properties(xeno_bridge PROPERTIES LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/../game/bin")
+# Linux / Android (Clang, GCC): the name game/xeno.gdextension asks for, per platform.
+if(ANDROID)
+	# NDK toolchain file: ANDROID_ABI arm64-v8a -> libxeno_bridge.android.arm64.so
+	if(ANDROID_ABI STREQUAL "x86_64")
+		set(XENO_ANDROID_ARCH x86_64)
+	else()
+		set(XENO_ANDROID_ARCH arm64)
+	endif()
+	set_target_properties(xeno_bridge PROPERTIES OUTPUT_NAME "xeno_bridge.android.${XENO_ANDROID_ARCH}")
+	target_link_options(xeno_bridge PRIVATE -Wl,--gc-sections -Wl,-z,max-page-size=16384)
+elseif(UNIX AND NOT APPLE)
+	set_target_properties(xeno_bridge PROPERTIES OUTPUT_NAME "xeno_bridge.linux.${CMAKE_SYSTEM_PROCESSOR}")
+endif()
 # XENO_BIN: where the DLL goes (a second build folder can put it into a copy of game/ while the game runs from game/).
 set(XENO_BIN "${CMAKE_CURRENT_SOURCE_DIR}/../game/bin" CACHE PATH "Where xeno_bridge.dll is written")
 set(BIN "${XENO_BIN}")
