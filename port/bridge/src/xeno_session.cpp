@@ -1,3 +1,6 @@
+#if defined(__ANDROID__)
+#include <android/log.h>
+#endif
 #include "xeno_session.h"
 #include "xeno_discs.h"
 #include "xeno_pack_zip.h"
@@ -5246,6 +5249,9 @@ namespace Xeno
 		std::shared_ptr<const FMdecPicture> MovieShown;
 		uint32 MoviePictureSeen = 0;
 		int MovieRevision = 0;
+		/** The undub's subtitle line over the picture shown, or null (MoviePictureView.cpp, Follow). */
+		std::shared_ptr<const FMovieSubtitlePicture> MovieSubtitle;
+		bool bSubtitleLogged = false;
 		/** The field's movie last followed showed full screen (alone, or with the message windows over it). */
 		bool bMovieOverScene = false, bMovieOverField = false;
 		const FMoviePlayer* MoviePlayerSeen = nullptr;
@@ -5267,6 +5273,8 @@ namespace Xeno
 		void ResetScreens()
 		{
 			MovieShown.reset();
+			MovieSubtitle.reset();
+			bSubtitleLogged = false;
 			MoviePictureSeen = 0;
 			MoviePlayerSeen = nullptr;
 			bMovieOverScene = bMovieOverField = false;
@@ -5347,6 +5355,11 @@ namespace Xeno
 				{
 					MovieDisc = Session->DiscNumber() + 1;
 					MovieNumber = Loop->Movie() != nullptr ? static_cast<int>(Session->Kernel().Movie.Number) : static_cast<int>(Running->Movie()->Request().Movie);
+#if defined(__ANDROID__)
+					const auto Lines = Session->MovieSubtitles(MovieNumber);
+					__android_log_print(ANDROID_LOG_INFO, "xenosubs", "movie %d disc %d: subtitles %s", MovieNumber, MovieDisc,
+						!Lines ? "READ ERROR" : *Lines ? "found" : "none");
+#endif
 				}
 			}
 			if (Player == nullptr)
@@ -5358,6 +5371,15 @@ namespace Xeno
 			if (Player->Picture() && (Player->PictureNumber() != MoviePictureSeen || Player->Picture() != MovieShown))
 			{
 				MovieShown = Player->Picture();
+				MovieSubtitle = Player->Subtitle();
+#if defined(__ANDROID__)
+				if (MovieSubtitle && !bSubtitleLogged)
+				{
+					bSubtitleLogged = true;
+					__android_log_print(ANDROID_LOG_INFO, "xenosubs", "movie %d: first line drawn at frame %u", MovieNumber,
+						static_cast<unsigned>(Player->FrameNumber()));
+				}
+#endif
 				MoviePictureSeen = Player->PictureNumber();
 				MovieShownFrame = Player->FrameNumber();
 				++MovieRevision;
@@ -8883,6 +8905,23 @@ namespace Xeno
 			Rgba[Pixel * 4 + 1] = Rgb[Pixel * 3 + 1];
 			Rgba[Pixel * 4 + 2] = Rgb[Pixel * 3 + 2];
 			Rgba[Pixel * 4 + 3] = 255;
+		}
+		// The subtitle line over it: its colour already multiplied by its alpha (MovieSubtitles.h).
+		if (const FMovieSubtitlePicture* Line = I.MovieSubtitle.get())
+		{
+			for (int32 Row = std::max<int32>(0, -Line->Y); Row < Line->Height && Line->Y + Row < Height; ++Row)
+			{
+				for (int32 Column = std::max<int32>(0, -Line->X); Column < Line->Width && Line->X + Column < Width; ++Column)
+				{
+					const uint8* From = &Line->Pixels[(static_cast<std::size_t>(Row) * Line->Width + Column) * 4];
+					uint8_t* To = &Rgba[(static_cast<std::size_t>(Line->Y + Row) * Width + Line->X + Column) * 4];
+					const int Under = 255 - From[3];
+					for (int Channel = 0; Channel < 3; ++Channel)
+					{
+						To[Channel] = static_cast<uint8_t>(std::min(255, From[Channel] + (To[Channel] * Under + 127) / 255));
+					}
+				}
+			}
 		}
 		return true;
 	}
