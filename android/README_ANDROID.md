@@ -65,6 +65,8 @@ XenogearsHD/
 
 The names of the files in `Games` do not matter: the game finds the discs by their content.
 
+**French translation with Japanese voices.** Apply the patches to your original discs in this order: the French translation (Atelier Traduction) first, then the undub. The reverse order is not recognised. Other translations have not been tried with the undub.
+
 **HD videos.** [xenogears-hd-fmv](https://github.com/Nicleox/xenogears-hd-fmv) by Nicleox makes them on a PC from your own discs. Copy them into `XenogearsHD/movies/`. The folder the game reads depends on your disc 1:
 
 | Disc 1 | Folder for disc 1 |
@@ -152,3 +154,6 @@ Options that matter on a phone:
 ## The signing key
 
 Android installs an update over an installed app only if both APKs are signed with the same key. The build script keeps its key in `%USERPROFILE%\.xenogears-hd\xenogears.keystore` (Linux: `~/.xenogears-hd/`), outside this repository, or in the file named by `-Keystore` / `$XENO_KEYSTORE` (password `$XENO_KEYSTORE_PASS`, alias `xeno`). It is made the first time and reused after. **Back it up and never publish it**: if it is lost, nobody can update the app without uninstalling it first. A phone that has an APK signed with another key must uninstall it once (the game files in `XenogearsHD/` are not touched).
+
+## Credits
+Android port by thousandwheels-coder, developed with the help of Claude (Anthropic).
