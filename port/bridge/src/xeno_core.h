@@ -134,6 +134,8 @@ namespace godot
 		int64_t vram_stamp(int source) const;
 		/** The movie's picture on screen (RGBA8), null when none shows. */
 		Ref<Image> movie_image() const;
+		/** The undub's line over that picture alone (RGBA8, premultiplied), null when none shows. */
+		Ref<Image> movie_subtitle_image() const;
 		/**
 		 * The picture of the screen the field took (its count of pictures taken), given as the frame the window showed last:
 		 * kept for the screen's pixels the field copies into VRAM, and returned with its black pixels transparent (an opaque

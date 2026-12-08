@@ -901,6 +901,20 @@ namespace godot
 		return Image::create_from_data(Width, Height, false, Image::FORMAT_RGBA8, Data);
 	}
 
+	Ref<Image> XenoCore::movie_subtitle_image() const
+	{
+		std::vector<uint8_t> Rgba;
+		int Width = 0, Height = 0;
+		if (!Session.MovieSubtitleImage(Rgba, Width, Height))
+		{
+			return Ref<Image>();
+		}
+		PackedByteArray Data;
+		Data.resize(static_cast<int64_t>(Rgba.size()));
+		std::memcpy(Data.ptrw(), Rgba.data(), Rgba.size());
+		return Image::create_from_data(Width, Height, false, Image::FORMAT_RGBA8, Data);
+	}
+
 	Ref<Image> XenoCore::take_screen_picture(const Ref<Image>& image, int taken)
 	{
 		ERR_FAIL_COND_V(image.is_null(), Ref<Image>());
@@ -1036,6 +1050,7 @@ namespace godot
 		ClassDB::bind_method(D_METHOD("vram_of", "source"), &XenoCore::vram_of);
 		ClassDB::bind_method(D_METHOD("vram_stamp", "source"), &XenoCore::vram_stamp);
 		ClassDB::bind_method(D_METHOD("movie_image"), &XenoCore::movie_image);
+		ClassDB::bind_method(D_METHOD("movie_subtitle_image"), &XenoCore::movie_subtitle_image);
 		ClassDB::bind_method(D_METHOD("take_screen_picture", "image", "taken"), &XenoCore::take_screen_picture);
 		ClassDB::bind_method(D_METHOD("set_lazy_textures", "lazy"), &XenoCore::set_lazy_textures);
 		ClassDB::bind_method(D_METHOD("mark_texture_ready", "key"), &XenoCore::mark_texture_ready);

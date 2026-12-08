@@ -65,6 +65,17 @@ XenogearsHD/
 
 The names of the files in `Games` do not matter: the game finds the discs by their content.
 
+**HD videos.** [xenogears-hd-fmv](https://github.com/Nicleox/xenogears-hd-fmv) by Nicleox makes them on a PC from your own discs. Copy them into `XenogearsHD/movies/`. The folder the game reads depends on your disc 1:
+
+| Disc 1 | Folder for disc 1 |
+|---|---|
+| Original USA | `movies/usa.disc1` |
+| Translated (patched) | `movies/usa.disc1.patched` |
+| Undub | `movies/usa.undub.disc1` |
+| Translated, then undub | `movies/usa.undub.disc1.patched` |
+
+The tool does not make the undub folders: copy the content of `usa.disc1` into the one you need. Disc 2 is read from `movies/usa.disc2`. With the undub, its movie subtitles are shown over the HD videos.
+
 Install the APK. At the first start the game asks for **access to all files**. Allow it in the Android screen that opens, then come back to the game: it restarts by itself. If nothing happens, go to *Settings > Apps > Xenogears HD > Permissions*.
 
 The game makes `saves/` (the game's own saves), `states/` (the quick saves) and `data/` by itself.

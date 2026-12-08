@@ -670,6 +670,8 @@ namespace Xeno
 		void SetScreenPicture(int Taken, const uint8_t* Rgba, int Width, int Height);
 		/** The movie's picture on screen as RGBA rows (alpha 255); false when no movie shows one. */
 		bool MovieImage(std::vector<uint8_t>& Rgba, int& Width, int& Height) const;
+		/** The undub's line over that picture alone, as RGBA rows (colour already multiplied by alpha); false when none. */
+		bool MovieSubtitleImage(std::vector<uint8_t>& Rgba, int& Width, int& Height) const;
 
 		/** The scenery and the characters (sprites, shadows, particles) in Godot's view space. */
 		void BuildWorld(std::vector<FSurface>& Out);

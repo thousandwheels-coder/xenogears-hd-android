@@ -1548,6 +1548,10 @@ func _follow_pictures(info: Dictionary) -> void:
 		var movie := core.movie_image()
 		if movie != null:
 			_set_texture("movie:", movie)
+		# The undub's line alone, for over a replacement video (_show_flat).
+		var line := core.movie_subtitle_image()
+		if line != null:
+			_set_texture("moviesub:", line)
 	_follow_movie(info)
 	_follow_disc(info)
 
@@ -1831,7 +1835,7 @@ func _forget_game() -> void:
 		vram_stamps[source] = -1
 	cover_taken = 0
 	movie_shown = -1
-	for key in ["movie:", "cover:"]:
+	for key in ["movie:", "moviesub:", "cover:"]:
 		textures.erase(key)
 		for material_key in materials.keys():
 			if String(material_key).contains(key):
@@ -2411,9 +2415,11 @@ func _show_flat(runs: Array) -> void:
 				entry[0] = blend_remap[1]
 	last_runs = runs
 	# A movie's replacement video, once it shows a picture, drawn in the movie picture's place (_follow_movie).
+	var video_shown := false
 	if movie_replaced:
 		var video: Texture2D = textures.get("movie_video:")
 		if video != null and video.get_width() > 0 and movie_video.stream_position > 0.0:
+			video_shown = true
 			for entry in runs:
 				if entry[1] == "movie:":
 					entry[1] = "movie_video:"
@@ -2429,6 +2435,11 @@ func _show_flat(runs: Array) -> void:
 			pair[1].visible = false
 			continue
 		var entry: Array = runs[run]
+		# The undub's line on its own: only over a replacement video (the game's picture already has it).
+		if entry[1] == "moviesub:" and not video_shown:
+			pair[0].visible = false
+			pair[1].visible = false
+			continue
 		var blend: int = entry[0]
 		var two_passes: bool = blend == 3 and entry[5]
 		for slot in 2:
@@ -2457,7 +2468,7 @@ func _flat_material(blend: int, texture: String, run: int, vram_source: int, par
 	var key := "flat|%d|%s|%d|%d|%d" % [blend, texture, run, vram_source, part]
 	if materials.has(key):
 		return materials[key]
-	var source := "vram" if texture.is_empty() else "hd"
+	var source := "vram" if texture.is_empty() else "line" if texture == "moviesub:" else "hd"
 	var material := ShaderMaterial.new()
 	material.shader = _flat_shader(source, blend, part)
 	material.set_shader_parameter("vram", vram_textures[clampi(vram_source, 0, VRAM_SOURCES - 1)])
@@ -2465,7 +2476,9 @@ func _flat_material(blend: int, texture: String, run: int, vram_source: int, par
 	material.set_shader_parameter("compass_edge", compass_edge)
 	material.set_shader_parameter("compass_cluts", compass_cluts)
 	material.set_shader_parameter("compass_count", compass_count)
-	if source == "hd":
+	if source == "line":
+		material.set_shader_parameter("hd", _texture(texture))
+	elif source == "hd":
 		material.set_shader_parameter("hd", _texture(texture))
 		material.set_shader_parameter("alpha_any", texture.ends_with(".bc7") or texture.ends_with(".png"))
 		_set_kinds(material, blend, texture)
@@ -2501,7 +2514,11 @@ func _flat_shader(source: String, blend: int, part: int) -> Shader:
 		mode = "blend_mix"
 		output = "if (!semi) {\n\t\tdiscard;\n\t}\n\tCOLOR = vec4(rgb, 1.0);"
 	var texel := ""
-	if source == "vram":
+	if source == "line":
+		# A movie's subtitle line: its soft edges kept, its colour already multiplied by its alpha.
+		mode = "blend_premul_alpha"
+		output = "COLOR = texture(hd, UV);"
+	elif source == "vram":
 		texel = """bool blends;
 	// Untextured: the colour; textured: the texel (5 bits as stored) times the colour / 128, clamped.
 	if (!psx_texel(UV, COLOR.rgb, rgb, blends)) {

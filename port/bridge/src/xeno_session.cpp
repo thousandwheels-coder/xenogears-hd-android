@@ -5457,6 +5457,42 @@ namespace Xeno
 			Mix(static_cast<uint32>(MovieRevision));
 			++ScreenPrimitives;
 			PushPrimitive(Into.Get(EBlend::Opaque, "movie:"), Corners, 4, Look);
+			PushMovieSubtitle(Into, Placement, Wide, High);
+		}
+
+		/**
+		 * The undub's line once more on its own, over the movie's picture, at its place in it and cut where the picture is:
+		 * MovieImage composes it into the picture, which a replacement video covers, so the display draws this one over the
+		 * video and leaves it out otherwise (main.gd, _show_flat).
+		 */
+		void PushMovieSubtitle(FCollector& Into, const FScreenRect& Placement, float Wide, float High)
+		{
+			const FMovieSubtitlePicture* Line = MovieSubtitle.get();
+			if (Line == nullptr || Line->Width <= 0 || Line->Height <= 0)
+			{
+				return;
+			}
+			const float Left = std::max(0.0f, static_cast<float>(Line->X));
+			const float Top = std::max(0.0f, static_cast<float>(Line->Y));
+			const float Right = std::min(Wide, static_cast<float>(Line->X + Line->Width));
+			const float Bottom = std::min(High, static_cast<float>(Line->Y + Line->Height));
+			if (Right <= Left || Bottom <= Top)
+			{
+				return;
+			}
+			FLook Look;
+			Look.Flags = FlagRaw;
+			std::array<FCorner, 4> Corners{};
+			for (std::size_t Corner = 0; Corner < 4; ++Corner)
+			{
+				const float X = (Corner & 1) != 0 ? Right : Left;
+				const float Y = (Corner & 2) != 0 ? Bottom : Top;
+				Corners[Corner].Pos = {Placement.X + X, Placement.Y + Y, 0.0f};
+				Corners[Corner].U = (X - static_cast<float>(Line->X)) / static_cast<float>(Line->Width);
+				Corners[Corner].V = (Y - static_cast<float>(Line->Y)) / static_cast<float>(Line->Height);
+			}
+			++ScreenPrimitives;
+			PushPrimitive(Into.Get(EBlend::Opaque, "moviesub:"), Corners, 4, Look);
 		}
 
 		/**
@@ -8923,6 +8959,19 @@ namespace Xeno
 				}
 			}
 		}
+		return true;
+	}
+
+	bool FSession::MovieSubtitleImage(std::vector<uint8_t>& Rgba, int& Width, int& Height) const
+	{
+		const FMovieSubtitlePicture* Line = Impl->MovieSubtitle.get();
+		if (Line == nullptr || Line->Width <= 0 || Line->Height <= 0)
+		{
+			return false;
+		}
+		Width = Line->Width;
+		Height = Line->Height;
+		Rgba.assign(Line->Pixels.begin(), Line->Pixels.end());
 		return true;
 	}
 
