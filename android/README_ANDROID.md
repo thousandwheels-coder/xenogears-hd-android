@@ -4,18 +4,19 @@
 
 A port of the xenogears-hd mod to Android phones. The engine (Weltall + the bridge) is built for ARM64 with the NDK, and the Godot project is exported as an APK. It has been played on a real phone, with the HD pack read in place from one zip, the on-screen touch controls, and the field's compass moved to the edge of a wide screen.
 
+Based on xenogears-hd **1.9**: whole sprite frames, seamless ground, the one-archive HD pack and the movie subtitles as their own layer all come from the PC mod.
+
 What is new compared with the PC mod:
 
 - **Touch controls**: a virtual PS1 pad on the screen (`port/game/touch_pad.gd`), plus a small menu for the shell's F keys.
 - **Gamepad shortcuts**: Select + a button gives the F keys, for a phone with a pad and no keyboard.
-- **The HD pack read from one zip**, no 385,000 files to copy to the phone (this is the zip reader of the PC mod since 1.8; a `pack/` folder with files in it comes before a zip beside it).
 - **The compass** of the field moved toward the window's right edge on a wide screen (`compass=`).
 - **`XenogearsHD/args.txt`** on the phone plays the part of the words after `Play.cmd`.
 
 ## Requirements
 
 - arm64 phone. Android 11 or newer is what the "All files access" flow below is written for; older versions are untested.
-- 8 GB of RAM or more recommended (12 GB for comfortable use): the HD pack is read in place from a multi-gigabyte zip and the game keeps many textures in memory. Close the other apps before starting.
+- 8 GB of RAM or more recommended (12 GB for comfortable use): the HD pack is read in place from an 18.5 GB zip and the game keeps many textures in memory. Close the other apps before starting.
 - "All files access" granted to the app (*Settings > Apps > Special access > All files access*), otherwise the discs in `XenogearsHD/Games` cannot be read.
 
 **Low-end devices.** An entry-level 2020 phone (Adreno 610, little RAM) does start the game, plays the intro cinematic smoothly and answers the touch controls with no latency; menus and loading are very slow there (after the intro, the first screens ran at a very low frame rate). Treat it as a floor reference, not a supported configuration.
@@ -55,13 +56,14 @@ Make this folder in the internal storage (where `DCIM` and `Download` are):
 ```
 XenogearsHD/
 ├── Games/                  <- your Xenogears USA images (disc 1, and disc 2 to finish the game): BIN+CUE or CHD
-├── XenogearsHD_pack.zip    <- the published HD pack, as downloaded, read in place (or pack.zip), OR:
-├── pack/                   <- the pack's content unpacked (9.8 GB of pictures)
+├── XenogearsHD_pack.zip    <- the published 1.9 HD pack (18.5 GB), as downloaded: do not unpack it
 ├── movies/                 <- (optional) the HD videos, as in the PC mod
 └── args.txt                <- (optional) options, see below
 ```
 
-**The pack in one zip.** Copying 385,000 small files takes very long; one big file copies at full speed. Put the published `XenogearsHD_pack.zip` (or a `pack.zip`) into `XenogearsHD/`: the game reads it in place, nothing is unpacked, and it is preferred to a `pack/` folder if there is one. The zip must be *stored* (not compressed), as the published one is: a stored picture is read with one seek. A compressed entry is left out and the log says how many. If the zip is refused, the game falls back to the `pack/` folder and says so in the log. To make such a zip from a folder: `py port\tools\make_pack_zip.py <pack folder> pack.zip` (a zip made with WinRAR works too if you choose the "Store" method, ZIP format).
+**The HD pack.** Download the 1.9 `XenogearsHD_pack.zip` (links in the [main README](../README.md)) and put it into `XenogearsHD/` as it is: the game reads it in place. Unpacked, it has no whole frames and no ground.
+
+**Coming from an earlier version:** delete or rename your old `pack.zip` first, or the game keeps reading it instead of the new one. An old unpacked `pack/` folder is ignored once the new zip is there and can be deleted. The phone's storage must accept files over 4 GB (internal storage does; a FAT32 card does not).
 
 The names of the files in `Games` do not matter: the game finds the discs by their content.
 
@@ -76,7 +78,7 @@ The names of the files in `Games` do not matter: the game finds the discs by the
 | Undub | `movies/usa.undub.disc1` |
 | Translated, then undub | `movies/usa.undub.disc1.patched` |
 
-The tool does not make the undub folders: copy the content of `usa.disc1` into the one you need. Disc 2 is read from `movies/usa.disc2`. With the undub, its movie subtitles are shown over the HD videos.
+The tool does not make the undub folders: copy the content of `usa.disc1` into the one you need. Disc 2 uses the same naming with `disc2` in the folder name: for the translated undub, `movies/usa.undub.disc2.patched` (disc 2 still to be confirmed in game). With the undub, its movie subtitles are shown over the HD videos.
 
 Install the APK. At the first start the game asks for **access to all files**. Allow it in the Android screen that opens, then come back to the game: it restarts by itself. If nothing happens, go to *Settings > Apps > Xenogears HD > Permissions*.
 
@@ -135,20 +137,17 @@ Options that matter on a phone:
 
 - **Rendering**: on phones the project asks for `forward_plus` like the PC (`renderer/rendering_method.mobile` in `project.godot`). Godot's lighter *Mobile* renderer is the alternative (set that line to `"mobile"`): it is faster on some phones but loses SSAO. Build the APK again after changing it.
 - **Select**: the press of Select reaches the game a fraction of a second before the shortcut fires. Xenogears hardly uses it, so it should not matter. After a shortcut the pad is ignored until every button is let go.
-- **First start**: indexing the 9.8 GB pack takes a while.
+- **First start**: indexing the pack takes a while.
 - **Logs**: with the phone plugged in by USB, run `adb logcat -s godot` (every line of the game starts with `xeno:`).
 
 ## Files changed compared with the original repository
 
 - `port/bridge/CMakeLists.txt`: Clang/GCC compile options and the names of the Linux and Android libraries.
-- `port/bridge/src/xeno_pack_zip.h` (new), `xeno_core.cpp`, `xeno_session.cpp`: the pack read from one zip.
-- `port/bridge/src/xeno_check.cpp`: no "no pack folder" warning when the zip is there.
-- `port/game/main.gd`: the Android part at the end of the file (`_android_args`, `_pad_chord`, `_build_touch_menu`, `_build_touch_pad`), the F keys gathered in `_hotkey`, the pack zip in `_read_pack`, the compass in the flat shader.
+- `port/game/main.gd`: the Android part at the end of the file (`_android_args`, `_pad_chord`, `_build_touch_menu`, `_build_touch_pad`), the F keys gathered in `_hotkey`, `soundlead` and `hdwait`, the compass in the flat shader.
 - `port/game/touch_pad.gd` (new): the on-screen pad.
 - `port/game/project.godot`: Back button, landscape orientation, screen kept on, mobile texture compression.
 - `port/game/xeno.gdextension`: entries for Android and Linux.
 - `port/game/export_presets.cfg`, `port/game/icon.png`: the Android export preset (arm64, access to all files, full screen) and its icon.
-- `port/tools/make_pack_zip.py` (new): makes the pack zip from a folder.
 - `android/` (new): the build scripts and this file. The build copies `port/data/sprite_alias_table.csv` into `port/game/data/`, so it ships inside the APK and is copied to the phone at the first start.
 
 ## The signing key

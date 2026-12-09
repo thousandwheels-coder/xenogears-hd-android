@@ -46,8 +46,6 @@ if(ANDROID)
 	endif()
 	set_target_properties(xeno_bridge PROPERTIES OUTPUT_NAME "xeno_bridge.android.${XENO_ANDROID_ARCH}")
 	target_link_options(xeno_bridge PRIVATE -Wl,--gc-sections -Wl,-z,max-page-size=16384)
-	# The movie subtitles' log lines (xeno_session.cpp, tag "xenosubs").
-	target_link_libraries(xeno_bridge PRIVATE log)
 elseif(UNIX AND NOT APPLE)
 	set_target_properties(xeno_bridge PROPERTIES OUTPUT_NAME "xeno_bridge.linux.${CMAKE_SYSTEM_PROCESSOR}")
 endif()
@@ -67,7 +65,8 @@ add_executable(pack_sweep src/pack_sweep.cpp src/xeno_session.cpp src/xeno_trans
 target_link_libraries(pack_sweep PRIVATE WeltallCore)
 
 # The world map entered directly at each era's arrivals and each cutscene scene, headless: core errors and what is drawn.
-add_executable(world_sweep src/world_sweep.cpp src/xeno_session.cpp src/xeno_translation.cpp src/xeno_discs.cpp)
+# XENO_WORLD_DUMP: it reads the pack's BC7 pictures itself (bc7decomp) for the dumped pages.
+add_executable(world_sweep src/world_sweep.cpp src/xeno_session.cpp src/xeno_translation.cpp src/xeno_discs.cpp third_party/bc7decomp/bc7decomp.cpp)
 target_link_libraries(world_sweep PRIVATE WeltallCore)
 
 # The Battling arena entered directly (every opponent) headless, as Weltall's arena audit enters it; and where the story starts it.
