@@ -156,3 +156,5 @@ Android installs an update over an installed app only if both APKs are signed wi
 
 ## Credits
 Android port by thousandwheels-coder, developed with the help of Claude (Anthropic).
+
+The Android port was developed with the help of Claude (Anthropic).
