@@ -5164,11 +5164,19 @@ func _build_touch_pad(args: Dictionary) -> void:
 	pad_layer.add_child(touch_pad)
 
 
-## The counter, top left under the shell's notes, and its entry at the end of the touch menu. Without fps= in args.txt the
+## The counter, top right beside the ≡ button, and its entry at the end of the touch menu. Without fps= in args.txt the
 ## choice made in the menu (fps.txt beside args.txt) stands, else off.
 func _build_fps_counter(args: Dictionary) -> void:
 	fps_label = Label.new()
-	fps_label.position = Vector2(16, 84)
+	# the ≡ button's row, ending just left of it
+	fps_label.anchor_left = 1.0
+	fps_label.anchor_right = 1.0
+	fps_label.offset_left = -240.0
+	fps_label.offset_right = -96.0
+	fps_label.offset_top = 12.0
+	fps_label.offset_bottom = 76.0
+	fps_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	fps_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	fps_label.add_theme_font_size_override("font_size", 22)
 	fps_label.add_theme_color_override("font_color", Color(0.6, 1.0, 0.6))
 	fps_label.add_theme_color_override("font_outline_color", Color(0, 0, 0))
