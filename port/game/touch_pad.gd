@@ -1,6 +1,7 @@
 extends Control
 ## The PS1 pad on the touch screen: a stick (a ring and a knob that follows the thumb) on the left, the four face buttons on
-## the right, L1/L2/R1/R2 in the side margins (the game's 4:3 picture leaves them free on a wide phone), Select/Start side by
+## the right, a smaller camera stick beside them (only while the camera is turned on in F1 > Controls; a double tap on it puts
+## the view back), L1/L2/R1/R2 in the side margins (the game's 4:3 picture leaves them free on a wide phone), Select/Start side by
 ## side at the top centre. The game reads the directions as buttons, so the stick gives up / down / left / right (two at once on a diagonal). It draws itself and answers the touches
 ## itself (every finger tracked on its own: two thumbs and a third finger on a shoulder button work together); main.gd
 ## reads `take()` once per game step, as it reads the keyboard and the gamepads, so the game cannot tell it from a pad.
@@ -30,6 +31,13 @@ var latch := 0
 ## finger index -> {"kind": "dpad" | "button", "names": [String]}
 var fingers := {}
 
+## The camera stick: its ring, the knob's offset, whether it is shown, and when it was last touched (double tap).
+var view_center := Vector2.ZERO
+var view_radius := 50.0
+var view_stick := Vector2.ZERO
+var view_shown := false
+var view_tap_msec := -1000
+
 # Geometry (_layout).
 var dpad_center := Vector2.ZERO
 var dpad_radius := 100.0
@@ -58,6 +66,17 @@ func take() -> int:
 	var out := held | latch
 	latch = 0
 	return out
+
+
+## The camera stick's push, -1..1 on each axis (x right, y down), as a gamepad's right stick gives it.
+func view_push() -> Vector2:
+	if not (visible and view_shown):
+		return Vector2.ZERO
+	return (view_stick / view_radius).limit_length(1.0)
+
+
+func _camera_on() -> bool:
+	return host != null and bool(host.get("mouse_camera")) and bool(host.get("bridge_view"))
 
 
 func cycle_mode() -> String:
@@ -93,6 +112,15 @@ func _real_gamepad() -> bool:
 func _process(_delta: float) -> void:
 	if get_viewport_rect().size != view:
 		_layout()
+	var camera := _camera_on()
+	if camera != view_shown:
+		view_shown = camera
+		if not camera:
+			for index in fingers.keys():
+				if fingers[index]["kind"] == "view":
+					fingers.erase(index)
+			view_stick = Vector2.ZERO
+		queue_redraw()
 	var want := _wanted()
 	if want != visible:
 		visible = want
@@ -100,6 +128,8 @@ func _process(_delta: float) -> void:
 			fingers.clear()
 			held = 0
 			latch = 0
+			stick = Vector2.ZERO
+			view_stick = Vector2.ZERO
 		queue_redraw()
 
 
@@ -139,6 +169,10 @@ func _layout() -> void:
 		"cross": [face_center + Vector2(0, face_offset), face_radius],
 		"square": [face_center + Vector2(-face_offset, 0), face_radius],
 	}
+
+	# The camera stick: low, inward of the face buttons, clear of Square and Cross.
+	view_radius = 0.09 * unit
+	view_center = Vector2(face_center.x - 0.25 * unit, h - floor_gap - view_radius)
 
 	# Shoulders above the pads, Select / Start above them: all in the side margins.
 	var box_w := 0.2 * unit
@@ -186,6 +220,15 @@ func _press(index: int, at: Vector2) -> bool:
 		return true
 	var name := _button_at(at)
 	if name.is_empty():
+		# The buttons come first: the camera stick takes what is near it and on none of them.
+		if view_shown and at.distance_to(view_center) <= view_radius * 1.35:
+			var now := Time.get_ticks_msec()
+			if now - view_tap_msec < 300:
+				host.set("view_reset", true)
+			view_tap_msec = now
+			fingers[index] = {"kind": "view", "offset": at - view_center, "names": []}
+			_changed()
+			return true
 		return false
 	fingers[index] = {"kind": "button", "names": [name]}
 	_changed()
@@ -195,6 +238,8 @@ func _press(index: int, at: Vector2) -> bool:
 func _drag(index: int, at: Vector2) -> void:
 	if fingers[index]["kind"] == "dpad":
 		fingers[index] = _stick_finger(at)
+	elif fingers[index]["kind"] == "view":
+		fingers[index]["offset"] = at - view_center
 	else:
 		# A finger slides from one button to the next (a thumb rolling over the face buttons).
 		var name := _button_at(at)
@@ -241,7 +286,10 @@ func _button_at(at: Vector2) -> String:
 func _changed() -> void:
 	var now := 0
 	stick = Vector2.ZERO
+	view_stick = Vector2.ZERO
 	for index in fingers:
+		if fingers[index]["kind"] == "view":
+			view_stick = fingers[index]["offset"]
 		if fingers[index]["kind"] == "dpad":
 			stick = fingers[index]["offset"]
 		for name in fingers[index]["names"]:
@@ -276,6 +324,13 @@ func _draw() -> void:
 	draw_arc(dpad_center, dpad_radius, 0.0, TAU, 64, line, width, true)
 	draw_circle(knob, knob_radius, Color(1, 1, 1, minf(1.0, alpha * (1.8 if active else 1.0))))
 	draw_arc(knob, knob_radius, 0.0, TAU, 40, Color(1, 1, 1, minf(1.0, alpha * 2.0)), width, true)
+
+	if view_shown:
+		var view_knob_radius := view_radius * 0.42
+		var view_knob := view_center + view_stick.limit_length(view_radius - view_knob_radius * 1.05)
+		draw_arc(view_center, view_radius, 0.0, TAU, 48, line, width, true)
+		draw_circle(view_knob, view_knob_radius, Color(1, 1, 1, minf(1.0, alpha * (1.8 if view_stick != Vector2.ZERO else 1.0))))
+		draw_arc(view_knob, view_knob_radius, 0.0, TAU, 32, Color(1, 1, 1, minf(1.0, alpha * 2.0)), width, true)
 
 	# Face buttons: a ring and the PlayStation's symbol, in its colour.
 	for name in face:

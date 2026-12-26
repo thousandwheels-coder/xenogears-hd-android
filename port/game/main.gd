@@ -3486,6 +3486,15 @@ func _feed_view(delta: float) -> void:
 			else:
 				# Pushed up (negative in Godot) farther, as Weltall's "-Gamepad_RightY".
 				view_zoom += push * VIEW_ZOOM_PER_SECOND * delta
+	# The touch pad's camera stick, with the same dead zone and speeds.
+	if touch_pad != null:
+		var touch: Vector2 = touch_pad.view_push()
+		for axis in 2:
+			var push := signf(touch[axis]) * clampf((absf(touch[axis]) - VIEW_STICK_DEAD_ZONE) / (1.0 - VIEW_STICK_DEAD_ZONE), 0.0, 1.0)
+			if axis == 0:
+				view_turn += push * VIEW_TURN_PER_SECOND * rate * delta
+			else:
+				view_zoom += push * VIEW_ZOOM_PER_SECOND * delta
 	if view_turn == 0.0 and view_zoom == 0.0 and not view_reset:
 		return
 	var screen := int(core.info().get("screen", 0))

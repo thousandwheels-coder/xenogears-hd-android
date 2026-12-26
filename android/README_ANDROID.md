@@ -88,7 +88,7 @@ The game makes `saves/` (the game's own saves), `states/` (the quick saves) and 
 
 **Touch controls.** With no gamepad connected, a PS1 pad is drawn on the screen: a virtual stick on the left (a ring and a knob that follows the thumb), the four face buttons on the right, L1/L2/R1/R2 in the side margins, Select/Start side by side at the top centre. Every finger is tracked on its own (two thumbs and a finger on a shoulder button work together), and a thumb can slide from one direction or button to another. As soon as a real gamepad is connected the overlay hides (the virtual gamepad that Xiaomi phones always list, `uinput-xiaomi`, does not count). The ≡ menu (top right) has a "Touch controls" entry: Auto / On / Off, the choice is kept in `XenogearsHD/touch.txt`. Settings in `args.txt`: `touch=auto|1|0`, `touch_alpha=0.4` (opacity), `touch_size=1.0` (size), `touch_haptic=12` (vibration in ms, 0 = none), `touch_safe=1` (keep clear of the screen's cut-outs, equally on both sides).
 
-**Your own controls** (from the PC mod): the F1 panel has a *Controls* tab to rebind each button, set analog movement and the stick's dead zone, and turn on the camera on the right stick. Not yet tested on a phone.
+**Your own controls** (from the PC mod): the F1 panel has a *Controls* tab to rebind each button, set analog movement and the stick's dead zone, and turn on the camera on the right stick. With the camera on, the touch pad shows a second, smaller stick beside the face buttons (left / right turns, up / down zooms, a double tap puts the view back).
 
 A gamepad stays usable too:
 
