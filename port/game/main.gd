@@ -144,6 +144,8 @@ const VIEW_ZOOM_PER_NOTCH := 0.125
 const VIEW_TURN_PER_SECOND := 180.0
 const VIEW_ZOOM_PER_SECOND := 1.0
 const VIEW_STICK_DEAD_ZONE := 0.2
+## How much larger the F1 panel is drawn on a touch screen.
+const PANEL_TOUCH_SCALE := 1.45
 const VIEW_LEVEL_DEFAULT := 5
 # render_mode and alpha per blend mode (xeno_session.h EBlend): opaque, B/2+F/2, B+F, B-F, B+F/4.
 const BLENDS := [
@@ -668,6 +670,8 @@ var bridge_view := false
 ## The free view by the mouse and the right stick (off unless the player turns it on), its sensitivity level (1-10), the
 ## input gathered since the last frame, the right button held, how many inputs the core was given.
 var mouse_camera := false
+## The sticks' zoom the other way round (Controls tab): pushed up nearer. The wheel stays as it is.
+var invert_zoom := false
 var view_level := VIEW_LEVEL_DEFAULT
 var view_turn := 0.0
 var view_zoom := 0.0
@@ -815,6 +819,7 @@ const UI_EN := {
 	"Мёртвая зона стика:": "Stick dead zone:",
 	"Наклон левого стика, с которого он нажимает стрелку (меньше — герой трогается от лёгкого наклона).": "How far the left stick is pushed before it holds a direction (lower: the hero starts at a lighter push).",
 	"Камера мышью и правым стиком": "Camera with the mouse and the right stick",
+	"Инвертировать зум стиком": "Invert stick zoom",
 	"Правая кнопка мыши зажата — поворот, колесо — ближе и дальше, средняя кнопка — вид как был; правый стик — поворот и приближение, R3 — вид как был. На поле и на карте мира, пока герой в ваших руках (в бою, в меню и в роликах — вид самой игры). Стрелки поворачиваются вместе с видом.": "Right mouse button held: turn; the wheel: nearer and farther; the middle button: the view back; the right stick turns and zooms, R3 puts the view back. On the field and the world map while the hero is in your hands (battles, menus and movies keep the game's own view). The directions turn with the view.",
 	"Чувствительность камеры:": "Camera sensitivity:",
 	"Всё по умолчанию": "Everything to defaults",
@@ -3488,7 +3493,7 @@ func _feed_view(delta: float) -> void:
 				view_turn += push * VIEW_TURN_PER_SECOND * rate * delta
 			else:
 				# Pushed up (negative in Godot) farther, as Weltall's "-Gamepad_RightY".
-				view_zoom += push * VIEW_ZOOM_PER_SECOND * delta
+				view_zoom += push * VIEW_ZOOM_PER_SECOND * delta * (-1.0 if invert_zoom else 1.0)
 	# The touch pad's camera stick, with the same dead zone and speeds.
 	if touch_pad != null:
 		var touch: Vector2 = touch_pad.view_push()
@@ -3497,7 +3502,7 @@ func _feed_view(delta: float) -> void:
 			if axis == 0:
 				view_turn += push * VIEW_TURN_PER_SECOND * rate * delta
 			else:
-				view_zoom += push * VIEW_ZOOM_PER_SECOND * delta
+				view_zoom += push * VIEW_ZOOM_PER_SECOND * delta * (-1.0 if invert_zoom else 1.0)
 	if view_turn == 0.0 and view_zoom == 0.0 and not view_reset:
 		return
 	var screen := int(core.info().get("screen", 0))
@@ -3699,6 +3704,7 @@ func _load_controls() -> void:
 	analog_move = bool(kept.get_value("controls", "analog", false))
 	stick_dead_zone = clampf(float(kept.get_value("controls", "dead_zone", STICK_DEAD_ZONE)), 0.2, 0.9)
 	mouse_camera = bool(kept.get_value("controls", "mouse_camera", false))
+	invert_zoom = bool(kept.get_value("controls", "invert_zoom", false))
 	view_level = clampi(int(kept.get_value("controls", "sensitivity", VIEW_LEVEL_DEFAULT)), 1, 10)
 	print("xeno: controls %s; mouse camera %s (sensitivity %d)" % [_controls_line(), "on" if mouse_camera else "off", view_level])
 
@@ -3717,6 +3723,7 @@ func _save_controls() -> void:
 	settings.set_value("controls", "analog", analog_move)
 	settings.set_value("controls", "dead_zone", stick_dead_zone)
 	settings.set_value("controls", "mouse_camera", mouse_camera)
+	settings.set_value("controls", "invert_zoom", invert_zoom)
 	settings.set_value("controls", "sensitivity", view_level)
 	var error := settings.save(SETTINGS_FILE)
 	controls_from = SETTINGS_FILE
@@ -4604,6 +4611,25 @@ func _build_cheat_panel() -> void:
 	cheat_ui.items_held = _cheat_label("", Color(0.85, 0.85, 0.9), 1140)
 	items.add_child(cheat_ui.items_held)
 	_build_controls_tab(tabs)
+	if ON_ANDROID or DisplayServer.is_touchscreen_available():
+		_enlarge_cheat_panel(center)
+
+
+## On a phone the panel is drawn larger: up to PANEL_TOUCH_SCALE, less where the screen would not hold it. The lists that
+## drop down are windows of their own, outside that scale: their letters are enlarged alike.
+func _enlarge_cheat_panel(center: Control) -> void:
+	var fit := func():
+		var view := get_viewport().get_visible_rect().size
+		var scale := clampf(minf(view.x / 1220.0, view.y / 680.0), 1.0, PANEL_TOUCH_SCALE)
+		center.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT)
+		center.position = Vector2.ZERO
+		center.size = view / scale
+		center.scale = Vector2(scale, scale)
+		for option in cheat_layer.find_children("*", "OptionButton", true, false):
+			option.get_popup().add_theme_font_size_override("font_size", roundi(18 * scale))
+			option.get_popup().add_theme_constant_override("v_separation", roundi(8 * scale))
+	fit.call()
+	get_viewport().size_changed.connect(fit)
 
 
 ## The Controls tab: each of the pad's 14 buttons with its key and its gamepad button (pressed: the next key or gamepad
@@ -4663,6 +4689,7 @@ func _build_controls_tab(tabs: TabContainer) -> void:
 		analog_move = false
 		stick_dead_zone = STICK_DEAD_ZONE
 		mouse_camera = false
+		invert_zoom = false
 		view_dragging = false
 		view_level = VIEW_LEVEL_DEFAULT
 		_save_controls()
@@ -4695,6 +4722,13 @@ func _build_controls_tab(tabs: TabContainer) -> void:
 		_save_controls())
 	side.add_child(camera_switch)
 	cheat_ui.mouse_camera = camera_switch
+	var invert := CheckButton.new()
+	_ui_text(invert, "Инвертировать зум стиком")
+	invert.toggled.connect(func(on: bool):
+		invert_zoom = on
+		_save_controls())
+	side.add_child(invert)
+	cheat_ui.invert_zoom = invert
 	cheat_ui.sensitivity = _controls_slider(side, "Чувствительность камеры:", 1, 10, 1, func(value: float):
 		view_level = int(value)
 		_save_controls())
@@ -4752,6 +4786,7 @@ func _fill_controls() -> void:
 		cheat_ui.pad_label.text = (_t("Геймпад: %s") if known else _t("Геймпад: %s (его нет в базе Godot: кнопки по номерам)")) % Input.get_joy_name(pads[0])
 	cheat_ui.analog.set_pressed_no_signal(analog_move)
 	cheat_ui.mouse_camera.set_pressed_no_signal(mouse_camera)
+	cheat_ui.invert_zoom.set_pressed_no_signal(invert_zoom)
 	for entry in [[cheat_ui.dead_zone, stick_dead_zone], [cheat_ui.sensitivity, view_level]]:
 		var slider: HSlider = entry[0]
 		slider.set_value_no_signal(entry[1])
@@ -5081,6 +5116,11 @@ func _next_turbo() -> void:
 	_show_note("Turbo x%d" % turbo_always)
 
 
+## The height of a touch menu entry: 66, less where twelve of them would run off the screen.
+func _touch_row() -> float:
+	return clampf((get_viewport().get_visible_rect().size.y - 96.0) / 12.0 - 4.0, 44.0, 66.0)
+
+
 ## A small button in the top right corner; tapped, a column of the shell's keys (the phone's touch screen has no F keys).
 ## Android's Back opens and closes it too.
 func _build_touch_menu() -> void:
@@ -5102,7 +5142,7 @@ func _build_touch_menu() -> void:
 	touch_menu = VBoxContainer.new()
 	touch_menu.visible = false
 	touch_menu.set_anchors_preset(Control.PRESET_TOP_RIGHT)
-	touch_menu.offset_left = -300
+	touch_menu.offset_left = -360
 	touch_menu.offset_right = -20
 	touch_menu.offset_top = 84
 	touch_menu.grow_horizontal = Control.GROW_DIRECTION_BEGIN
@@ -5112,12 +5152,14 @@ func _build_touch_menu() -> void:
 		["Panel (cheats, settings)", KEY_F1], ["Quick save", KEY_F5], ["Load newest save", KEY_F9],
 		["HD pack", KEY_F3], ["Light", KEY_F2], ["Dark places", KEY_F7], ["Battle flashes", KEY_F8],
 		["Turbo x1 / x2 / x4", KEY_NONE], ["Win the battle", KEY_F4], ["Frame report (F6)", KEY_F6]]
+	# The twelve entries (these, the touch controls and the FPS counter) lower where the screen is short.
+	var row := _touch_row()
 	for entry in entries:
 		var button := Button.new()
 		button.text = entry[0]
 		button.focus_mode = Control.FOCUS_NONE
-		button.custom_minimum_size = Vector2(280, 56)
-		button.add_theme_font_size_override("font_size", 22)
+		button.custom_minimum_size = Vector2(340, row)
+		button.add_theme_font_size_override("font_size", 28)
 		var key: Key = entry[1]
 		button.pressed.connect(func():
 			touch_menu.visible = false
@@ -5130,8 +5172,8 @@ func _build_touch_menu() -> void:
 		var mode_button := Button.new()
 		mode_button.text = "Touch controls: " + touch_pad.mode_label()
 		mode_button.focus_mode = Control.FOCUS_NONE
-		mode_button.custom_minimum_size = Vector2(280, 56)
-		mode_button.add_theme_font_size_override("font_size", 22)
+		mode_button.custom_minimum_size = Vector2(340, row)
+		mode_button.add_theme_font_size_override("font_size", 28)
 		mode_button.pressed.connect(func():
 			touch_pad.cycle_mode()
 			mode_button.text = "Touch controls: " + touch_pad.mode_label()
@@ -5171,13 +5213,13 @@ func _build_fps_counter(args: Dictionary) -> void:
 	# the ≡ button's row, ending just left of it
 	fps_label.anchor_left = 1.0
 	fps_label.anchor_right = 1.0
-	fps_label.offset_left = -240.0
+	fps_label.offset_left = -280.0
 	fps_label.offset_right = -96.0
 	fps_label.offset_top = 12.0
 	fps_label.offset_bottom = 76.0
 	fps_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	fps_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	fps_label.add_theme_font_size_override("font_size", 22)
+	fps_label.add_theme_font_size_override("font_size", 30)
 	fps_label.add_theme_color_override("font_color", Color(0.6, 1.0, 0.6))
 	fps_label.add_theme_color_override("font_outline_color", Color(0, 0, 0))
 	fps_label.add_theme_constant_override("outline_size", 6)
@@ -5192,8 +5234,8 @@ func _build_fps_counter(args: Dictionary) -> void:
 	var button := Button.new()
 	button.text = "FPS counter: " + ("On" if fps_label.visible else "Off")
 	button.focus_mode = Control.FOCUS_NONE
-	button.custom_minimum_size = Vector2(280, 56)
-	button.add_theme_font_size_override("font_size", 22)
+	button.custom_minimum_size = Vector2(340, _touch_row())
+	button.add_theme_font_size_override("font_size", 28)
 	button.pressed.connect(func():
 		fps_label.visible = not fps_label.visible
 		button.text = "FPS counter: " + ("On" if fps_label.visible else "Off")

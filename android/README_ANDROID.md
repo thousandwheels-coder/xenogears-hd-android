@@ -114,7 +114,7 @@ A gamepad stays usable too:
 | Select + Down | Win the battle (F4) |
 | Guide / Home button | Panel (F1), if Android does not keep it for itself |
 
-**By touch**: the half-transparent ≡ button at the top right opens a menu with the same functions, plus an "FPS counter" entry (off by default, kept in `XenogearsHD/fps.txt`; `fps=1` in `args.txt`). Android's **Back** gesture or button opens and closes it too, and closes the F1 panel. It never quits the game.
+**By touch**: the half-transparent ≡ button at the top right opens a menu with the same functions, plus an "FPS counter" entry (off by default, kept in `XenogearsHD/fps.txt`; `fps=1` in `args.txt`). On a touch screen the F1 panel is drawn larger, and its Controls tab has an "Invert stick zoom" switch. Android's **Back** gesture or button opens and closes it too, and closes the F1 panel. It never quits the game.
 
 ## 4. Options (`XenogearsHD/args.txt`)
 
