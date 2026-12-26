@@ -327,6 +327,8 @@ var touch_layer: CanvasLayer
 var touch_menu: VBoxContainer
 ## The on-screen pad (touch_pad.gd): its buttons join the keyboard's and the gamepads' in _held().
 var touch_pad: Control
+## The frames-per-second counter (touch menu, "FPS counter"; fps=1|0 in args.txt): off unless asked for.
+var fps_label: Label
 ## The pack's folder was missing or empty: the original's pictures, said once the game runs.
 var pack_missing := false
 ## The pack in use gives no whole frames and no ground (1.8's unpacked folder or zip, or the one zip unpacked) and no
@@ -1214,6 +1216,7 @@ func _ready() -> void:
 	if ON_ANDROID or DisplayServer.is_touchscreen_available():
 		_build_touch_pad(args)
 		_build_touch_menu()
+		_build_fps_counter(args)
 	_warm_up()
 
 
@@ -5159,6 +5162,38 @@ func _build_touch_pad(args: Dictionary) -> void:
 		mode = {"1": "on", "on": "on", "0": "off", "off": "off"}.get(str(args["touch"]), "auto")
 	touch_pad.mode = mode
 	pad_layer.add_child(touch_pad)
+
+
+## The counter, top left under the shell's notes, and its entry at the end of the touch menu. Without fps= in args.txt the
+## choice made in the menu (fps.txt beside args.txt) stands, else off.
+func _build_fps_counter(args: Dictionary) -> void:
+	fps_label = Label.new()
+	fps_label.position = Vector2(16, 84)
+	fps_label.add_theme_font_size_override("font_size", 22)
+	fps_label.add_theme_color_override("font_color", Color(0.6, 1.0, 0.6))
+	fps_label.add_theme_color_override("font_outline_color", Color(0, 0, 0))
+	fps_label.add_theme_constant_override("outline_size", 6)
+	var kept := FileAccess.get_file_as_string(ANDROID_ROOT.path_join("fps.txt")).strip_edges() if ON_ANDROID else ""
+	fps_label.visible = str(args.get("fps", kept)) == "1"
+	touch_layer.add_child(fps_label)
+	var timer := Timer.new()
+	timer.wait_time = 0.5
+	timer.autostart = true
+	timer.timeout.connect(func(): fps_label.text = "%d FPS" % int(Engine.get_frames_per_second()))
+	touch_layer.add_child(timer)
+	var button := Button.new()
+	button.text = "FPS counter: " + ("On" if fps_label.visible else "Off")
+	button.focus_mode = Control.FOCUS_NONE
+	button.custom_minimum_size = Vector2(280, 56)
+	button.add_theme_font_size_override("font_size", 22)
+	button.pressed.connect(func():
+		fps_label.visible = not fps_label.visible
+		button.text = "FPS counter: " + ("On" if fps_label.visible else "Off")
+		if ON_ANDROID:
+			var file := FileAccess.open(ANDROID_ROOT.path_join("fps.txt"), FileAccess.WRITE)
+			if file != null:
+				file.store_string("1\n" if fps_label.visible else "0\n"))
+	touch_menu.add_child(button)
 
 
 func _save_touch_mode() -> void:
