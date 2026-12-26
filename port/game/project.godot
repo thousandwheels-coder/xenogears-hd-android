@@ -24,3 +24,5 @@ textures/default_filters/anisotropic_filtering_level=4
 ; Phones: Godot's Mobile renderer (lighter on Adreno; no SSAO). Put "forward_plus" here to try the PC's look.
 renderer/rendering_method.mobile="forward_plus"
 textures/vram_compression/import_etc2_astc=true
+; The compressor on the video card takes every background slot of the engine and waits for good while a mesh is freed (F6, 25.12.2026).
+textures/vram_compression/compress_with_gpu=false

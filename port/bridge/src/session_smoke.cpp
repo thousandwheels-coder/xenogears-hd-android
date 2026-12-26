@@ -12,7 +12,8 @@
 // found beside it or in the Games folder). With a voice disc held, a second session runs beside it without the variable, the
 // same buttons and XENO_MOVIE asks: at the frames both show of movie 13 (the Russian's has its subtitles burnt into the
 // picture, the USA's none) some picture must differ; a "voices check" line says so at the end (e.g. XENO_VOICES=en, the
-// Russian translation, map -1 and 2500 frames).
+// Russian translation, map -1 and 2500 frames). XENO_VOICES=ja with every movie spliced (FSession::VoiceSpliceReport, the
+// translation's pictures over the undub's sound): the pictures must be the plain session's, with no subtitle line.
 
 #include "xeno_session.h"
 
@@ -39,6 +40,12 @@ namespace
 			State.bCanEdit ? 1 : 0, State.bInBattle ? 1 : 0, State.bCanWin ? 1 : 0, State.EnemiesLeft, State.Gold, State.bEncountersOff ? 1 : 0,
 			Session.GamePace(), State.Items.size());
 		std::string Out = Line;
+		if (State.bInBattle)
+		{
+			std::snprintf(Line, sizeof(Line), " acting %d menu %d depth %d ap %d", State.Acting, State.MenuState, State.MenuDepth, State.ApLeft);
+			Out += Line;
+			Out += " [" + State.Where + "]";
+		}
 		for (const Xeno::FCheatHero& Hero : State.Party)
 		{
 			std::snprintf(Line, sizeof(Line), " | %d %s LV %d/%d exp %u/%u next %u/%u HP %d/%d EP %d/%d atk %d def %d agi %d eth %d edef %d hit %d eva %d gear %d %s %lld/%lld fuel %d/%d",
@@ -142,6 +149,8 @@ namespace
 		/** The opening's movie whose Russian pictures carry their subtitles burnt in, the USA's none. */
 		static constexpr int Movie = 13;
 		int Pictures = 0, OtherMovies = 0, Compared = 0, Differs = 0;
+		/** Movie 13's pictures of the session with the voices shown with a subtitle line (FFrameInfo::MovieSubtitle). */
+		int Lines = 0;
 		int LastPicture = 0;
 
 		/** After a frame of both sessions: a new movie picture of the session with the voices, compared where both show the same frame of movie 13. */
@@ -155,6 +164,7 @@ namespace
 			LastPicture = Now.MoviePicture;
 			++Pictures;
 			const Xeno::FFrameInfo Beside = Plain.Info();
+			Lines += Now.MovieNumber == Movie && Now.MovieSubtitle != 0 ? 1 : 0;
 			if (Now.MovieNumber != Movie)
 			{
 				++OtherMovies;
@@ -272,6 +282,21 @@ int main(int Argc, char** Argv)
 	std::vector<std::pair<int, uint16_t>> Script;
 	if (const char* Steps = std::getenv("XENO_SCRIPT"))
 	{
+		// XENO_SCRIPT=@<file>: the same text from a file (an environment variable holds 32 KB at most).
+		std::string FromFile;
+		if (*Steps == '@')
+		{
+			if (std::FILE* File = std::fopen(Steps + 1, "rb"))
+			{
+				char Part[4096];
+				for (std::size_t Read; (Read = std::fread(Part, 1, sizeof(Part), File)) > 0;)
+				{
+					FromFile.append(Part, Read);
+				}
+				std::fclose(File);
+			}
+			Steps = FromFile.c_str();
+		}
 		for (const char* At = Steps; *At != '\0';)
 		{
 			char* End = nullptr;
@@ -304,6 +329,39 @@ int main(int Argc, char** Argv)
 			From = To + 1;
 		}
 	}
+	// XENO_AUTO_WIN=<n>,<n>,...: F4 (the cheat "win") so many frames after the start of the 1st, 2nd, ... battle, asked again
+	// each frame until taken; -1: that battle is not won.
+	std::vector<int> AutoWin;
+	if (const char* Given = std::getenv("XENO_AUTO_WIN"))
+	{
+		for (const char* At = Given; *At != '\0';)
+		{
+			char* End = nullptr;
+			AutoWin.push_back(static_cast<int>(std::strtol(At, &End, 10)));
+			At = *End == ',' ? End + 1 : End;
+			if (End == At && *At != '\0' && *At != ',')
+			{
+				break;
+			}
+		}
+	}
+	// XENO_ANSWER=<map>/<message>:<n>,...: Cross tapped every 12 frames (in place of the mash) and, in that message, the cursor
+	// first moved n lines down.
+	std::vector<std::array<int, 3>> Answers;
+	const char* AnswerText = std::getenv("XENO_ANSWER");
+	for (const char* At = AnswerText != nullptr ? AnswerText : ""; *At != '\0';)
+	{
+		std::array<int, 3> One{};
+		if (std::sscanf(At, "%d/%d:%d", &One[0], &One[1], &One[2]) == 3)
+		{
+			Answers.push_back(One);
+		}
+		const char* Next = std::strchr(At, ',');
+		At = Next != nullptr ? Next + 1 : At + std::strlen(At);
+	}
+	int AnswerMap = -1, AnswerIndex = -1, AnswerAge = 0;
+	int Battles = 0, BattleFrames = -1, CloseMenu = 0;
+	std::string LastBattleLine;
 	std::size_t ScriptStep = 0;
 	int ScriptLeft = Script.empty() ? 0 : Script[0].first;
 	for (int Frame = 0; Frame < Frames; ++Frame)
@@ -318,6 +376,56 @@ int main(int Argc, char** Argv)
 		{
 			Held = Script[ScriptStep].second;
 			--ScriptLeft;
+		}
+		if (AnswerText != nullptr && ScriptStep >= Script.size())
+		{
+			const auto Open = Session.OpenMessages();
+			const int NowMap = Open.empty() ? -1 : Open.front().Map, NowIndex = Open.empty() ? -1 : Open.front().Index;
+			AnswerAge = NowMap == AnswerMap && NowIndex == AnswerIndex ? AnswerAge + 1 : 0;
+			AnswerMap = NowMap;
+			AnswerIndex = NowIndex;
+			int Downs = 0;
+			for (const auto& One : Answers)
+			{
+				Downs = One[0] == NowMap && One[1] == NowIndex ? One[2] : Downs;
+			}
+			// n of 100 and more: the message has a page before its choice, turned by a Cross first.
+			// 99: as many lines down as battles were met.
+			Downs = Downs == 99 ? Battles : Downs;
+			const bool bPage = Downs >= 100;
+			Downs %= 100;
+			const int From = Downs > 0 ? 300 : 0;
+			Held = Downs > 0 && AnswerAge < From + 12 * Downs ? (AnswerAge >= From && (AnswerAge - From) % 12 < 2 ? 0x40 : bPage && AnswerAge >= 150 && AnswerAge < 152 ? 0x4000 : 0) : (Frame % 12 < 2 ? 0x4000 : 0);
+		}
+		if (!AutoWin.empty())
+		{
+			const Xeno::FCheatState Now = Session.CheatState();
+			if (!Now.bInBattle)
+			{
+				BattleFrames = -1;
+			}
+			else
+			{
+				if (++BattleFrames == 0)
+				{
+					++Battles;
+					LastBattleLine.clear();
+				}
+				const std::string Line = CheatLine(Session);
+				if (Line != LastBattleLine)
+				{
+					std::printf("battle %d frame %d (%d): %s\n", Battles, BattleFrames, Frame, Line.c_str());
+					LastBattleLine = Line;
+				}
+				const int Delay = Battles <= static_cast<int>(AutoWin.size()) ? AutoWin[Battles - 1] : -1;
+				if (Delay >= 0 && BattleFrames >= Delay && Now.bCanWin)
+				{
+					// As the shell does (_close_menu_to_win): Circle two frames of eight while a menu is open.
+					const std::string Said = Session.Cheat("win");
+					std::printf("battle %d frame %d (%d): win '%s'\n", Battles, BattleFrames, Frame, Said.c_str());
+					CloseMenu = Said == "a battle menu is open" ? CloseMenu + 1 : 0;
+				}
+			}
 		}
 		// XENO_CHEATS=<frame>:<cheat>;...: each cheat (FSession::Cheat) before that frame, the cheat panel's state printed
 		// before and after it.
@@ -366,6 +474,10 @@ int main(int Argc, char** Argv)
 		{
 			std::printf("reload before frame %d: '%s'\n", Frame, Session.LoadState(ReloadPath).c_str());
 		}
+		if (CloseMenu > 0)
+		{
+			Held = CloseMenu % 8 == 1 || CloseMenu % 8 == 2 ? 0x2000 : 0;
+		}
 		const std::string Error = Session.Step(Held, 128, 128, false);
 		if (!Error.empty())
 		{
@@ -401,6 +513,21 @@ int main(int Argc, char** Argv)
 				VoicesCheck.Look(Session, *VoicePlain);
 			}
 		}
+		// XENO_SCREEN_PICTURE=1: the window's picture given as the display gives one (main.gd, _follow_pictures): 1920 x 1080 of flat grey.
+		if (static const bool bScreenPicture = std::getenv("XENO_SCREEN_PICTURE") != nullptr; bScreenPicture)
+		{
+			static int GivenLast = 0;
+			if (const int Taken = Session.Info().CoverTaken; Taken != GivenLast)
+			{
+				GivenLast = Taken;
+				if (Taken > 0)
+				{
+					const std::vector<uint8_t> Grey(1920u * 1080u * 4u, 128);
+					Session.SetScreenPicture(Taken, Grey.data(), 1920, 1080);
+					std::printf("screen picture %d given at frame %d\n", Taken, Frame);
+				}
+			}
+		}
 		if (bMessages)
 		{
 			std::vector<Xeno::FSession::FOpenMessage> Messages = Session.OpenMessages();
@@ -424,7 +551,29 @@ int main(int Argc, char** Argv)
 		if (WorldEvery > 0 && Frame % WorldEvery == 0)
 		{
 			const auto BuildStart = std::chrono::steady_clock::now();
+			// XENO_LAZY=1: the pictures asked for as the display asks for them, each ready at the next build; a line for the pages
+			// asked for ahead of need and for those a build had to ask for itself.
+			static const bool bLazy = std::getenv("XENO_LAZY") != nullptr;
+			Session.SetLazyTextures(bLazy);
 			Session.BuildWorld(BuiltEvery);
+			if (bLazy)
+			{
+				const auto Take = [&](const std::vector<std::string>& Keys, const char* How)
+				{
+					int Pages = 0;
+					for (const std::string& Key : Keys)
+					{
+						Pages += Key.rfind("page:", 0) == 0 ? 1 : 0;
+						Session.MarkTextureReady(Key);
+					}
+					if (Pages > 0)
+					{
+						std::printf("pages %s: frame %d, %d\n", How, Frame, Pages);
+					}
+				};
+				Take(Session.TakeWantedTextures(), "asked for as drawn");
+				Take(Session.TakePrefetchTextures(), "asked for ahead");
+			}
 			const double BuildMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - BuildStart).count();
 			BuildTotalMs += BuildMs;
 			BuildLongestMs = std::max(BuildLongestMs, BuildMs);
@@ -522,11 +671,19 @@ int main(int Argc, char** Argv)
 	{
 		const FVoicesCheck& C = VoicesCheck;
 		const int Held = Session.VoiceDiscsHeld();
-		const bool bPassed = Held > 0 && VoicePlain && C.Compared > 0 && C.Differs > 0;
-		std::printf("voices check: %s: voice discs held %d; movie %d pictures at the same frame in both sessions %d, unlike the plain session's %d "
-					"(movie pictures seen %d, of other movies %d)\n",
+		// The Japanese voices through the movie splice (FSession::VoiceSpliceReport): movie 13's pictures the plain session's
+		// (the translation's) and no subtitle line over them; otherwise (the USA's voices) its pictures unlike the plain's.
+		const std::string Splice = Session.VoiceSpliceReport(true);
+		const bool bSpliced = Splice.find(" movies spliced") != std::string::npos && Splice.find("not spliced (the voice disc's pictures): none") != std::string::npos;
+		const bool bPassed = Held > 0 && VoicePlain && C.Compared > 0 && (bSpliced ? C.Differs == 0 && C.Lines == 0 : C.Differs > 0);
+		if (!Splice.empty())
+		{
+			std::printf("voices check: %s\n", Splice.c_str());
+		}
+		std::printf("voices check: %s: voice discs held %d; movie %d pictures at the same frame in both sessions %d, unlike the plain session's %d, "
+					"with a subtitle line %d (movie pictures seen %d, of other movies %d)\n",
 			Held == 0 ? "no voice disc held, nothing compared" : bPassed ? "passed" : "FAILED", Held, FVoicesCheck::Movie, C.Compared, C.Differs,
-			C.Pictures, C.OtherMovies);
+			C.Lines, C.Pictures, C.OtherMovies);
 	}
 	if (BuildCount > 0)
 	{
@@ -694,6 +851,16 @@ int main(int Argc, char** Argv)
 				std::fwrite(Lines.data(), 1, Lines.size(), File);
 				std::fclose(File);
 			}
+		}
+	}
+	// XENO_REPORT=<file>: the last frame's report, as F6 writes it (FSession::FrameReport).
+	if (const char* ReportPath = std::getenv("XENO_REPORT"))
+	{
+		if (std::FILE* File = std::fopen(ReportPath, "wb"))
+		{
+			const std::string Lines = Session.FrameReport();
+			std::fwrite(Lines.data(), 1, Lines.size(), File);
+			std::fclose(File);
 		}
 	}
 	std::printf("%s", Session.DebugPlacements(Argc > 4 ? std::atoi(Argv[4]) : 20).c_str());
