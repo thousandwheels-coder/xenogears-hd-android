@@ -4,7 +4,7 @@
 
 A port of the xenogears-hd mod to Android phones. The engine (Weltall + the bridge) is built for ARM64 with the NDK, and the Godot project is exported as an APK. It has been played on a real phone, with the HD pack read in place from one zip, the on-screen touch controls, and the field's compass moved to the edge of a wide screen.
 
-Based on xenogears-hd **1.9**: whole sprite frames, seamless ground, the one-archive HD pack and the movie subtitles as their own layer all come from the PC mod.
+Based on xenogears-hd **2.0**: the redrawn characters, the controls of your choice, the camera, the one-archive HD pack and the movie subtitles all come from the PC mod.
 
 What is new compared with the PC mod:
 
@@ -16,7 +16,7 @@ What is new compared with the PC mod:
 ## Requirements
 
 - arm64 phone. Android 11 or newer is what the "All files access" flow below is written for; older versions are untested.
-- 8 GB of RAM or more recommended (12 GB for comfortable use): the HD pack is read in place from an 18.5 GB zip and the game keeps many textures in memory. Close the other apps before starting.
+- 8 GB of RAM or more recommended (12 GB for comfortable use): the HD pack is read in place from an 18.6 GB zip and the game keeps many textures in memory. Close the other apps before starting.
 - "All files access" granted to the app (*Settings > Apps > Special access > All files access*), otherwise the discs in `XenogearsHD/Games` cannot be read.
 
 **Low-end devices.** An entry-level 2020 phone (Adreno 610, little RAM) does start the game, plays the intro cinematic smoothly and answers the touch controls with no latency; menus and loading are very slow there (after the intro, the first screens ran at a very low frame rate). Treat it as a floor reference, not a supported configuration.
@@ -56,12 +56,12 @@ Make this folder in the internal storage (where `DCIM` and `Download` are):
 ```
 XenogearsHD/
 ├── Games/                  <- your Xenogears USA images (disc 1, and disc 2 to finish the game): BIN+CUE or CHD
-├── XenogearsHD_pack.zip    <- the published 1.9 HD pack (18.5 GB), as downloaded: do not unpack it
+├── XenogearsHD_pack.zip    <- the published 2.0 HD pack (18.6 GB), as downloaded: do not unpack it
 ├── movies/                 <- (optional) the HD videos, as in the PC mod
 └── args.txt                <- (optional) options, see below
 ```
 
-**The HD pack.** Download the 1.9 `XenogearsHD_pack.zip` (links in the [main README](../README.md)) and put it into `XenogearsHD/` as it is: the game reads it in place. Unpacked, it has no whole frames and no ground.
+**The HD pack.** Download the 2.0 `XenogearsHD_pack.zip` (the 1.9 pack does not have the new drawings) (links in the [main README](../README.md)) and put it into `XenogearsHD/` as it is: the game reads it in place. Unpacked, it has no whole frames and no ground.
 
 **Coming from an earlier version:** delete or rename your old `pack.zip` first, or the game keeps reading it instead of the new one. An old unpacked `pack/` folder is ignored once the new zip is there and can be deleted. The phone's storage must accept files over 4 GB (internal storage does; a FAT32 card does not).
 
@@ -87,6 +87,8 @@ The game makes `saves/` (the game's own saves), `states/` (the quick saves) and 
 ## 3. Controls
 
 **Touch controls.** With no gamepad connected, a PS1 pad is drawn on the screen: a virtual stick on the left (a ring and a knob that follows the thumb), the four face buttons on the right, L1/L2/R1/R2 in the side margins, Select/Start side by side at the top centre. Every finger is tracked on its own (two thumbs and a finger on a shoulder button work together), and a thumb can slide from one direction or button to another. As soon as a real gamepad is connected the overlay hides (the virtual gamepad that Xiaomi phones always list, `uinput-xiaomi`, does not count). The ≡ menu (top right) has a "Touch controls" entry: Auto / On / Off, the choice is kept in `XenogearsHD/touch.txt`. Settings in `args.txt`: `touch=auto|1|0`, `touch_alpha=0.4` (opacity), `touch_size=1.0` (size), `touch_haptic=12` (vibration in ms, 0 = none), `touch_safe=1` (keep clear of the screen's cut-outs, equally on both sides).
+
+**Your own controls** (from the PC mod): the F1 panel has a *Controls* tab to rebind each button, set analog movement and the stick's dead zone, and turn on the camera on the right stick. Not yet tested on a phone.
 
 A gamepad stays usable too:
 
