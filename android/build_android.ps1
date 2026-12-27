@@ -11,7 +11,9 @@ param(
 	[string]$Jdk = "C:\Program Files\Android\Android Studio\jbr",
 	[string]$Keystore = "",
 	# Steam Frame: the OpenXR version (virtual screen + controllers), XenogearsHD-frame.apk. Built with Gradle.
-	[switch]$Frame
+	[switch]$Frame,
+	# Do not wait for Enter at the end (to chain other commands after the build). Errors still wait.
+	[switch]$NoPause
 )
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
@@ -186,4 +188,4 @@ Write-Host ""
 Write-Host "APK ready: $Out" -ForegroundColor Green
 if ($Frame) { Write-Host "Send it to the headset with the SteamOS Devkit Client (no lepton-show-flatscreen file beside it)." }
 else { Write-Host "Copy it to the phone and install it (see README_ANDROID.md for the XenogearsHD folder)." }
-Read-Host "Press Enter to close"
+if (-not $NoPause) { Read-Host "Press Enter to close" }

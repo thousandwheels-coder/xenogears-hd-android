@@ -2629,12 +2629,13 @@ func _refresh() -> void:
 ## meets them (Weltall's Eased); the cells tile the window, so nothing is cleared first.
 func _show_wave(cells: PackedFloat32Array) -> void:
 	wave_mesh.clear_surfaces()
-	# Steam Frame: the wave and the miniature blur read the screen from their shaders, which most likely gives black
-	# there and hides the 3D picture: neither is drawn.
-	if frame_pad != null and not cells.is_empty() and not wave_seen:
-		wave_seen = true
-		print("frame: screen wave asked for (not drawn)")
+	# Steam Frame: a shader reading the screen gives black there: frame_fx.gd waves the 3D picture from a texture.
 	wave_node.visible = frame_pad == null and not cells.is_empty()
+	if frame_pad != null:
+		frame_pad.xr_scene.fx.wave = null if cells.is_empty() else wave_mesh
+		if not cells.is_empty() and not wave_seen:
+			wave_seen = true
+			print("frame: screen wave on")
 	if cells.is_empty():
 		return
 	var vertices := PackedVector2Array()
@@ -3925,6 +3926,10 @@ func _fade_miniature(delta: float) -> void:
 	if dark_layer != null:
 		(dark_layer.get_child(0) as BackBufferCopy).visible = frame_pad == null and dark_level > 0 and mini_amount > 0.0
 	mini_material.set_shader_parameter("radius", MINI_RADII[mini_level] * mini_amount)
+	# Steam Frame: a lens blur by depth instead (frame_fx.gd).
+	if frame_pad != null:
+		frame_pad.xr_scene.fx.blur_level = mini_level
+		frame_pad.xr_scene.fx.blur_fade = mini_amount
 
 
 ## The next level, kept for the next start.
@@ -5940,13 +5945,17 @@ func _build_touch_pad(args: Dictionary) -> void:
 	pad_layer.add_child(touch_pad)
 
 
-## The relief's right eye on the video chip (Steam Frame), added to the counter's GPU figure.
-func _right_eye_ms(measure: bool) -> float:
-	if frame_pad == null or frame_pad.xr_scene.stereo.level == 0:
+## Steam Frame: the other viewports' time on the video chip (the relief's right eye, the effects' 3D pictures), added to
+## the counter's GPU figure.
+func _other_gpu_ms(measure: bool) -> float:
+	if frame_pad == null:
 		return 0.0
-	var rid: RID = frame_pad.xr_scene.view_r.get_viewport_rid()
-	RenderingServer.viewport_set_measure_render_time(rid, measure)
-	return RenderingServer.viewport_get_measured_render_time_gpu(rid)
+	var sum: float = frame_pad.xr_scene.fx.gpu_ms(measure)
+	if frame_pad.xr_scene.stereo.level > 0:
+		var rid: RID = frame_pad.xr_scene.view_r.get_viewport_rid()
+		RenderingServer.viewport_set_measure_render_time(rid, measure)
+		sum += RenderingServer.viewport_get_measured_render_time_gpu(rid)
+	return sum
 
 
 ## The counter, top right beside the ≡ button, and its entry at the end of the touch menu. Without fps= in args.txt the
@@ -5982,7 +5991,9 @@ func _build_fps_counter(args: Dictionary) -> void:
 		var frames := maxi(perf_frames, 1) * 1000.0
 		fps_label.text = "%d FPS | CPU %.0f | GPU %.0f" % [
 			int(Engine.get_frames_per_second()), (perf_game + perf_picture + perf_textures) / frames,
-			RenderingServer.viewport_get_measured_render_time_gpu(view) + _right_eye_ms(fps_label.visible)]
+			RenderingServer.viewport_get_measured_render_time_gpu(view) + _other_gpu_ms(fps_label.visible)]
+		if frame_pad != null:
+			fps_label.text += " | " + frame_pad.xr_scene.hz_label()
 		perf_lay_ways.fill(0)
 		perf_lay_changed = 0
 		perf_stages.fill(0)

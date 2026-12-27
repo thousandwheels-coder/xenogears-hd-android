@@ -42,7 +42,7 @@ func watch() -> void:
 
 
 func _on_node_added(node: Node) -> void:
-	if node is CanvasLayer and view.is_ancestor_of(node):
+	if node is CanvasLayer and view.is_ancestor_of(node) and not node.has_meta("one_eye"):
 		var canvas: RID = node.get_canvas()
 		RenderingServer.viewport_attach_canvas(view_r.get_viewport_rid(), canvas)
 		layers.append(node)

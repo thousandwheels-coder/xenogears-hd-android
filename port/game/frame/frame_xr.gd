@@ -6,6 +6,7 @@ extends Node3D
 ## XenogearsHD/args.txt:  screen_width=<metres, 2.4>   screen_distance=<metres, 2.2>   hz=<headset refresh, 90>
 ##                        screen_res=<height in pixels of the virtual screen's picture, 1080>
 ##                        stereo=0..3 and stereo_focus=: the relief (frame_stereo.gd)
+##                        dof_amount= dof_range= wave_test=1: the lens blur and the screen wave (frame_fx.gd)
 ##                        screen_copy=1|0: the headset is given a copy of the finished picture (1), or the game's own
 ##                        viewport (0; the 2D over the 3D glitched that way on the Frame)
 
@@ -40,6 +41,10 @@ var screen_r: OpenXRCompositionLayerQuad
 var view_r: SubViewport
 var out_r: SubViewport
 var stereo: Node
+var fx: Node
+var wave_test := false
+var dof_amount := 0.12
+var dof_range := 0.15
 var dark_strength := 0.0
 var args_stereo := -1
 var args_focus := 0.85
@@ -92,6 +97,16 @@ func _ready() -> void:
 	view_r.add_child(stereo.camera_r)
 	add_child(stereo)
 	_apply_screens()
+
+	# The screen wave and the miniature blur (before the game, which sets them).
+	fx = load("res://frame/frame_fx.gd").new()
+	fx.stereo = stereo
+	fx.wave_test = wave_test
+	fx.dof_amount = dof_amount
+	fx.dof_range = dof_range
+	add_child(fx)
+	fx.add_eye(view)
+	fx.add_eye(view_r)
 
 	# The pad before the game: it has read the controllers when the game asks for them, in the same frame.
 	pad = load("res://frame/frame_pad.gd").new()
@@ -146,6 +161,14 @@ func _quad(source: SubViewport, order: int) -> OpenXRCompositionLayerQuad:
 	origin.add_child(made)
 	made.layer_viewport = source
 	return made
+
+
+## For the FPS counter: the rate the headset runs at, and those it offers.
+func hz_label() -> String:
+	if xr == null:
+		return "- Hz"
+	var offered: Array = xr.get_available_display_refresh_rates()
+	return "%.0f Hz of %s" % [xr.display_refresh_rate, offered.map(func(rate): return int(round(rate)))]
 
 
 ## F7's strength, 0 = off.
@@ -207,6 +230,12 @@ func _read_args() -> void:
 					args_stereo = int(pair[1])
 				"stereo_focus":
 					args_focus = clampf(float(pair[1]), 0.4, 1.5)
+				"dof_amount":
+					dof_amount = clampf(float(pair[1]), 0.02, 0.4)
+				"dof_range":
+					dof_range = clampf(float(pair[1]), 0.02, 0.6)
+				"wave_test":
+					wave_test = pair[1] == "1"
 				"screen_copy":
 					screen_copy = pair[1] != "0"
 				"hz":
