@@ -130,6 +130,33 @@ $Out = Join-Path $Here "XenogearsHD.apk"
 if ($Frame) {
 	$Preset = "SteamFrame"
 	$Out = Join-Path $Here "XenogearsHD-frame.apk"
+	# Godot's Gradle (8.11) cannot run on Java 24 or newer ("Unsupported class file major version 69" = Java 25),
+	# which recent Android Studio versions ship. Use $Jdk if it is 17 to 23, else a portable JDK 21 in android\work.
+	$GradleJdk = $Jdk
+	$Major = 0
+	$Release = Join-Path $Jdk "release"
+	if ((Test-Path $Release) -and ((Get-Content $Release -Raw) -match 'JAVA_VERSION="(\d+)')) { $Major = [int]$Matches[1] }
+	if ($Major -lt 17 -or $Major -gt 23) {
+		$JdkDir = Join-Path $Work "jdk21"
+		$Found = Get-ChildItem $JdkDir -Directory -ErrorAction SilentlyContinue | Where-Object { Test-Path "$($_.FullName)\bin\java.exe" } | Select-Object -First 1
+		if (-not $Found) {
+			Write-Host "$Jdk is Java $Major : downloading a portable JDK 21 (Eclipse Temurin, about 200 MB, once)..." -ForegroundColor Yellow
+			Invoke-WebRequest "https://api.adoptium.net/v3/binary/latest/21/ga/windows/x64/jdk/hotspot/normal/eclipse" -OutFile "$Work\jdk21.zip" -UseBasicParsing
+			Expand-Archive "$Work\jdk21.zip" $JdkDir -Force
+			Remove-Item "$Work\jdk21.zip"
+			$Found = Get-ChildItem $JdkDir -Directory | Where-Object { Test-Path "$($_.FullName)\bin\java.exe" } | Select-Object -First 1
+		}
+		if (-not $Found) { Fail "No JDK 21 in $JdkDir" }
+		$GradleJdk = $Found.FullName
+	}
+	Write-Host "Java for Gradle : $GradleJdk"
+	$env:JAVA_HOME = $GradleJdk
+	# Godot saved the first Java path it saw in its own settings and gives that one to Gradle: update it.
+	Get-ChildItem (Join-Path $GodotDir "editor_data") -Filter "editor_settings-4*.tres" -ErrorAction SilentlyContinue | ForEach-Object {
+		$Lines = @(Get-Content $_.FullName -Encoding UTF8 | Where-Object { $_ -notmatch '^export/android/java_sdk_path\s*=' })
+		$Lines += 'export/android/java_sdk_path = "' + $GradleJdk.Replace("\", "/") + '"'
+		[IO.File]::WriteAllLines($_.FullName, [string[]]$Lines)
+	}
 	# Godot's Gradle project, unpacked from the export templates as the editor's "Install Android Build Template" does.
 	$Android = Join-Path $Game "android"
 	$Stamp = Join-Path $Android ".build_version"
