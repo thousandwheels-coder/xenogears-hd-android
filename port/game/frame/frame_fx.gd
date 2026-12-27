@@ -65,6 +65,9 @@ var test_time := 0.0
 func _ready() -> void:
 	# After frame_stereo.gd (1000), which places the two eyes' cameras.
 	process_priority = 1001
+	# The cheapest lens blur the engine has: with both eyes the town could not hold the headset's rate with the default.
+	RenderingServer.camera_attributes_set_dof_blur_bokeh_shape(RenderingServer.DOF_BOKEH_BOX)
+	RenderingServer.camera_attributes_set_dof_blur_quality(RenderingServer.DOF_BLUR_QUALITY_VERY_LOW, false)
 
 
 ## Once per eye, left first, before the game is added.
@@ -127,7 +130,7 @@ func _process(delta: float) -> void:
 	for i in eyes.size():
 		var eye := eyes[i]
 		var source: Camera3D = cameras[i]
-		source.attributes = lens if lens.dof_blur_far_enabled else null
+		source.attributes = lens if lens.dof_blur_far_enabled and not host.get("capture_sharp") else null
 		var on: bool = waved and (i == 0 or stereo.level > 0) and source.is_inside_tree()
 		var view: SubViewport = eye.view
 		var scene: SubViewport = eye.scene

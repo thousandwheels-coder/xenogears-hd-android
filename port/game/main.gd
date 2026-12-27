@@ -263,6 +263,10 @@ const FAR_OFF := Vector2(1.0e8, 2.0e8)
 ## miniature effect's setting.
 const BATTLE_BLUR := 0.6
 const BATTLE_FROM := Vector2(0.7, 2.7)
+## Steam Frame: a 3D capture is being taken (frame_capture.gd): the game stands, the lens is off.
+var capturing := false
+## The capture's sharp pictures (frame_fx.gd takes the lens off).
+var capture_sharp := false
 ## The strength for this frame (0: not a battle), read by frame_fx.gd.
 var frame_battle_blur := 0.0
 ## Per run: the node drawing it, and a second over it for a subtracting run (its texels that do not blend).
@@ -362,6 +366,12 @@ var perf_game := 0
 var perf_picture := 0
 var perf_textures := 0
 var perf_worst := 0
+## The longest game step and the longest picture build since the counter's last line (the averages hide them: the game
+## works on one rendered frame in three).
+var perf_worst_game := 0
+var perf_worst_picture := 0
+## Where that longest build's time went, for the counter.
+var perf_worst_detail := ""
 var perf_frames := 0
 ## Parts of the picture's time: the scenery built and handed to the engine, the 2D layer, the game's state read.
 var perf_world := 0
@@ -1490,7 +1500,7 @@ func _process(delta: float) -> void:
 		_play_script()
 		return
 	var now := Time.get_ticks_usec()
-	if reporting:
+	if reporting or capturing:
 		# F6's report is being made: the game stands as under the cheat panel (no frames, no time let through to its
 		# clock, the sound paused where it is); the wait is not a stall of the game's.
 		_sync_movie(true)
@@ -1619,9 +1629,20 @@ func _process(delta: float) -> void:
 			break
 	var perf_stepped := Time.get_ticks_usec()
 	perf_game += perf_stepped - perf_from
+	var before := [perf_world, perf_build, perf_mesh, perf_send, perf_flat, perf_info, hd_sync_loaded]
 	if stepped:
 		_refresh()
+		var took := Time.get_ticks_usec() - perf_stepped
+		if took > perf_worst_picture:
+			# The rest: the pack's pictures loaded on this frame, the world built again with them, the materials.
+			perf_worst_detail = "decor %.0f (calcul %.0f, maillage %.0f, envoi %.0f) 2D %.0f info %.0f reste %.0f | HD chargees %d" % [
+				(perf_world - before[0]) / 1000.0, (perf_build - before[1]) / 1000.0, (perf_mesh - before[2]) / 1000.0,
+				(perf_send - before[3]) / 1000.0, (perf_flat - before[4]) / 1000.0, (perf_info - before[5]) / 1000.0,
+				(took - (perf_world - before[0]) - (perf_flat - before[4]) - (perf_info - before[5])) / 1000.0,
+				hd_sync_loaded - before[6]]
 	perf_picture += Time.get_ticks_usec() - perf_stepped
+	perf_worst_game = maxi(perf_worst_game, perf_stepped - perf_from)
+	perf_worst_picture = maxi(perf_worst_picture, Time.get_ticks_usec() - perf_stepped)
 	_feed_sound()
 	last_build_usec = Time.get_ticks_usec() - now
 	# Pictures loaded meanwhile go up to the GPU within the frame's budget; the next build draws them.
@@ -5848,7 +5869,7 @@ func _next_turbo() -> void:
 
 ## The height of a touch menu entry: 66, less where seventeen of them would run off the screen.
 func _touch_row() -> float:
-	return clampf((get_viewport().get_visible_rect().size.y - 96.0) / 17.0 - 4.0, 32.0, 66.0)
+	return clampf((get_viewport().get_visible_rect().size.y - 96.0) / 18.0 - 4.0, 32.0, 66.0)
 
 
 ## A small button in the top right corner; tapped, a column of the shell's keys (the phone's touch screen has no F keys).
@@ -5937,6 +5958,13 @@ func _build_touch_menu() -> void:
 		relief.add_theme_font_size_override("font_size", 28)
 		relief.pressed.connect(func(): relief.text = frame_pad.xr_scene.next_stereo())
 		touch_menu.add_child(relief)
+		var capture := Button.new()
+		capture.text = "3D capture"
+		capture.focus_mode = Control.FOCUS_NONE
+		capture.custom_minimum_size = Vector2(340, row)
+		capture.add_theme_font_size_override("font_size", 28)
+		capture.pressed.connect(_capture_3d)
+		touch_menu.add_child(capture)
 	if touch_pad != null:
 		var mode_button := Button.new()
 		mode_button.text = "Touch controls: " + touch_pad.mode_label()
@@ -5948,6 +5976,31 @@ func _build_touch_menu() -> void:
 			mode_button.text = "Touch controls: " + touch_pad.mode_label()
 			_save_touch_mode())
 		touch_menu.add_child(mode_button)
+
+
+## Steam Frame: this scene's eyes, 3D and depth slices saved (frame_capture.gd), for a picture on a flat screen. Not in a
+## battle (its depth is the drawing order) nor in a movie.
+func _capture_3d() -> void:
+	if capturing:
+		return
+	touch_menu.visible = false
+	var info: Dictionary = core.info()
+	if info.get("battle", false) or int(info.get("movie_number", -1)) >= 0:
+		_show_note("3D capture: not in a battle or a movie")
+		return
+	capturing = true
+	# Out of the pictures: the counter, the menu's button, the pointer.
+	var hidden: Array = [fps_label, touch_layer, note, frame_pad.dot.get_parent() if frame_pad.get("dot") != null else null].filter(func(node): return node != null and node.visible)
+	for node in hidden:
+		node.visible = false
+	var taker: Node = load("res://frame/frame_capture.gd").new()
+	add_child(taker)
+	var folder: String = await taker.take(self, frame_pad.xr_scene.stereo)
+	taker.queue_free()
+	for node in hidden:
+		node.visible = true
+	capturing = false
+	_show_note("3D capture saved: " + folder if not folder.is_empty() else "3D capture failed")
 
 
 ## The on-screen pad (touch_pad.gd), under the touch menu's layer. touch=auto|1|0 in args.txt (auto: shown while no gamepad is
@@ -6024,6 +6077,13 @@ func _build_fps_counter(args: Dictionary) -> void:
 			RenderingServer.viewport_get_measured_render_time_gpu(view) + _other_gpu_ms(fps_label.visible)]
 		if frame_pad != null:
 			fps_label.text += " | %s | focus %.1f" % [frame_pad.xr_scene.hz_label(), frame_depth]
+			# The renderer's own time on the processor, both eyes: not in "CPU" above.
+			var draw := RenderingServer.viewport_get_measured_render_time_cpu(view)
+			if frame_pad.xr_scene.stereo.level > 0:
+				draw += RenderingServer.viewport_get_measured_render_time_cpu(frame_pad.xr_scene.view_r.get_viewport_rid())
+			fps_label.text += "\nmax: jeu %.0f image %.0f total %.0f | dessin CPU %.0f" % [
+				perf_worst_game / 1000.0, perf_worst_picture / 1000.0, perf_worst / 1000.0, draw]
+			fps_label.text += "\n" + perf_worst_detail
 		perf_lay_ways.fill(0)
 		perf_lay_changed = 0
 		perf_stages.fill(0)
@@ -6037,6 +6097,9 @@ func _build_fps_counter(args: Dictionary) -> void:
 		perf_picture = 0
 		perf_textures = 0
 		perf_worst = 0
+		perf_worst_game = 0
+		perf_worst_picture = 0
+		perf_worst_detail = ""
 		perf_frames = 0)
 	touch_layer.add_child(timer)
 	var button := Button.new()
