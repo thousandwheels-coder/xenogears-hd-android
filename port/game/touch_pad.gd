@@ -46,6 +46,7 @@ var boxes := {}  # name -> Rect2
 var font_size := 20
 ## The knob's offset from the ring's centre while a thumb is on the stick.
 var stick := Vector2.ZERO
+var _full := false
 ## The window's size as the layout was made for it (the control's own size is not used: under a CanvasLayer it stays 0).
 var view := Vector2.ZERO
 
@@ -256,7 +257,8 @@ func _stick_finger(at: Vector2) -> Dictionary:
 ## Up / down / left / right (two at once on a diagonal) for a thumb `offset` away from the ring's centre.
 func _directions(offset: Vector2) -> Array:
 	var length := offset.length()
-	if length < dpad_radius * 0.25:
+	# Dead until the knob is half way along its travel.
+	if length < _travel() * 0.5:
 		return []
 	var out := []
 	if absf(offset.x) > length * 0.38:
@@ -264,6 +266,17 @@ func _directions(offset: Vector2) -> Array:
 	if absf(offset.y) > length * 0.38:
 		out.append("down" if offset.y > 0.0 else "up")
 	return out
+
+
+## How far the knob goes from the ring's centre before it meets the ring.
+func _travel() -> float:
+	return dpad_radius * (1.0 - 0.38 * 1.05)  # the knob (_draw) is 0.38 of the ring
+
+
+## The knob held against the ring (main.gd runs then); once there, it may slip back a little.
+func stick_full() -> bool:
+	_full = visible and stick.length() >= _travel() * (0.9 if _full else 0.98)
+	return _full
 
 
 ## The face button, shoulder or small button under `at` ("" for none); the areas a little larger than the drawings.

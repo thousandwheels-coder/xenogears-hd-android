@@ -1177,12 +1177,24 @@ namespace Xeno
 					}
 					return Out.back().Mesh;
 				}
-				const std::string Key = std::to_string(static_cast<int>(Blend)) + '|' + std::to_string(From) + (bUnlit ? "|u|" : "|l|") + Texture;
+				// Most polygons go where the one before went. Otherwise the key is written into the same string each time:
+				// with the pack it is too long for the string's own room, and each polygon paid for several allocations.
+				if (Last < Out.size() && Out[Last].Blend == Blend && Out[Last].Vram == From && Out[Last].bUnlit == bUnlit && Out[Last].Texture == Texture)
+				{
+					return Out[Last].Mesh;
+				}
+				Key.clear();
+				Key += static_cast<char>('A' + static_cast<int>(Blend));
+				Key += static_cast<char>('A' + From);
+				Key += bUnlit ? 'u' : 'l';
+				Key += Texture;
 				const auto Found = Index.find(Key);
 				if (Found != Index.end())
 				{
-					return Out[Found->second].Mesh;
+					Last = Found->second;
+					return Out[Last].Mesh;
 				}
+				Last = Out.size();
 				Index.emplace(Key, Out.size());
 				Out.push_back({Blend, Texture, {}, From, bUnlit});
 				return Out.back().Mesh;
@@ -1199,6 +1211,8 @@ namespace Xeno
 			std::vector<FSurface>& Out;
 			bool bRuns = false;
 			std::unordered_map<std::string, std::size_t> Index;
+			std::string Key;
+			std::size_t Last = 0;
 		};
 
 		/** Whether two triangles on the screen overlap by more than Sliver across every separating direction (touching edges do not). */
@@ -1245,14 +1259,15 @@ namespace Xeno
 		 * its corners within 2 % of its distance from that one's (laid) plane, the two overlapping on the screen by more than a
 		 * sliver (a pixel of the original's screen; neighbours meeting along an edge do not). 1: none under it.
 		 */
-		void LayScenery(const std::vector<uint32>& Order, const std::vector<std::array<std::array<float, 3>, 4>>& Corners, const std::vector<uint32>& Counts,
+		void LaySceneryAll(const std::vector<uint32>& Order, const std::vector<std::array<std::array<float, 3>, 4>>& Corners, const std::vector<uint32>& Counts,
 			std::vector<float>& Scale)
 		{
 			constexpr float Parallel = 0.990f;
 			constexpr float Coplanar = 0.02f;
 			constexpr float Before = 0.001f;
 			constexpr float Sliver = 1.0f / 512.0f;
-			static constexpr float Cell = 0.025f;
+			// Wider cells than the first 0.025: a polygon lies in far fewer lists (the answer is the same, any cell size).
+			static constexpr float Cell = 0.0625f;
 			static constexpr float Reach = 2.0f;
 			static constexpr int32_t Across = static_cast<int32_t>(2.0f * Reach / Cell) + 1;
 			struct FLaid
@@ -1275,7 +1290,7 @@ namespace Xeno
 			{
 				Listed.clear();
 			}
-			static constexpr int32_t LargeCells = 1024;
+			static constexpr int32_t LargeCells = static_cast<int32_t>(0.64f / (Cell * Cell));
 			std::vector<uint32> Large;
 			std::vector<uint32> Done;
 			const auto CellOf = [](float At) { return std::min(static_cast<int32_t>(std::floor((std::clamp(At, -Reach, Reach) + Reach) / Cell)), Across - 1); };
@@ -1353,6 +1368,11 @@ namespace Xeno
 						// Where this corner's line of sight meets the plane under it, as a share of the corner's distance.
 						Needed = std::min(Needed, Base.Distance / Along);
 					}
+					// The smallest share is kept: one that would not lower it needs no look at the screen (the costly part).
+					if (Needed * (1.0f - Before) >= Factor)
+					{
+						return;
+					}
 					// Neighbours in one plane meeting along an edge (two corners in common: a floor's or a wall's tiles) do not lie on
 					// each other; most of the candidates are these.
 					int Shared = 0;
@@ -1423,6 +1443,288 @@ namespace Xeno
 					}
 				}
 			}
+		}
+
+		/** What LayScenery keeps of a polygon that does not change with the frame's order: its plane and its place on the screen. */
+		struct FLaidShape
+		{
+			std::array<float, 3> Normal{};
+			float Distance = 0.0f;
+			std::array<std::array<float, 2>, 4> Screen{};
+			std::array<float, 4> Box{};
+			uint32 Count = 0;
+			/** Takes part in the laying (LaySceneryAll's own conditions). */
+			bool bUsed = false;
+		};
+
+		FLaidShape LaidShape(const std::array<std::array<float, 3>, 4>& At, uint32 Count)
+		{
+			constexpr float Reach = 2.0f;
+			FLaidShape Shape;
+			if (Count != 3 && Count != 4)
+			{
+				return Shape;
+			}
+			Shape.Count = Count;
+			float Left = 1e30f, Right = -1e30f, Top = 1e30f, Bottom = -1e30f;
+			for (std::size_t Corner = 0; Corner < Count; ++Corner)
+			{
+				if (At[Corner][2] < 1.0f)
+				{
+					return Shape;
+				}
+				Shape.Screen[Corner] = {At[Corner][0] / At[Corner][2], At[Corner][1] / At[Corner][2]};
+				Left = std::min(Left, Shape.Screen[Corner][0]);
+				Right = std::max(Right, Shape.Screen[Corner][0]);
+				Top = std::min(Top, Shape.Screen[Corner][1]);
+				Bottom = std::max(Bottom, Shape.Screen[Corner][1]);
+			}
+			const std::array<float, 3> U{At[1][0] - At[0][0], At[1][1] - At[0][1], At[1][2] - At[0][2]};
+			const std::array<float, 3> V{At[2][0] - At[0][0], At[2][1] - At[0][1], At[2][2] - At[0][2]};
+			std::array<float, 3> N{U[1] * V[2] - U[2] * V[1], U[2] * V[0] - U[0] * V[2], U[0] * V[1] - U[1] * V[0]};
+			const float Length = std::sqrt(N[0] * N[0] + N[1] * N[1] + N[2] * N[2]);
+			if (Length <= 1e-6f || Right < -Reach || Left > Reach || Bottom < -Reach || Top > Reach)
+			{
+				return Shape;
+			}
+			for (float& Axis : N)
+			{
+				Axis /= Length;
+			}
+			Shape.Normal = N;
+			Shape.Box = {Left, Top, Right, Bottom};
+			Shape.Distance = N[0] * At[0][0] + N[1] * At[0][1] + N[2] * At[0][2];
+			Shape.bUsed = true;
+			return Shape;
+		}
+
+		/** The tests that are the same whichever of the two is drawn first: boxes, parallel planes, no shared edge, overlap. */
+		bool LaidMeet(const FLaidShape& A, const FLaidShape& B)
+		{
+			constexpr float Parallel = 0.990f;
+			constexpr float Sliver = 1.0f / 512.0f;
+			if (B.Box[2] < A.Box[0] + Sliver || A.Box[2] < B.Box[0] + Sliver || B.Box[3] < A.Box[1] + Sliver || A.Box[3] < B.Box[1] + Sliver
+				|| std::abs(B.Normal[0] * A.Normal[0] + B.Normal[1] * A.Normal[1] + B.Normal[2] * A.Normal[2]) < Parallel)
+			{
+				return false;
+			}
+			int Shared = 0;
+			for (std::size_t Mine = 0; Mine < A.Count; ++Mine)
+			{
+				for (std::size_t Theirs = 0; Theirs < B.Count; ++Theirs)
+				{
+					Shared += std::abs(A.Screen[Mine][0] - B.Screen[Theirs][0]) < 1e-5f && std::abs(A.Screen[Mine][1] - B.Screen[Theirs][1]) < 1e-5f ? 1 : 0;
+				}
+			}
+			if (Shared >= 2)
+			{
+				return false;
+			}
+			const auto Triangle = [](const FLaidShape& Of, std::size_t Which) {
+				return Which == 0 ? std::array<std::array<float, 2>, 3>{Of.Screen[0], Of.Screen[1], Of.Screen[2]}
+								  : std::array<std::array<float, 2>, 3>{Of.Screen[1], Of.Screen[3], Of.Screen[2]};
+			};
+			for (std::size_t Mine = 0; Mine < (A.Count == 4 ? 2u : 1u); ++Mine)
+			{
+				for (std::size_t Theirs = 0; Theirs < (B.Count == 4 ? 2u : 1u); ++Theirs)
+				{
+					if (TrianglesOverlap(Triangle(A, Mine), Triangle(B, Theirs), Sliver))
+					{
+						return true;
+					}
+				}
+			}
+			return false;
+		}
+
+		/** Whether Top (its corners At) could lie on Base once Base is laid, anywhere from 0.9 to 1 of its distance. */
+		bool LaidMayLie(const std::array<std::array<float, 3>, 4>& At, uint32 Count, const FLaidShape& Base)
+		{
+			const float Low = std::min(Base.Distance, Base.Distance * 0.9f), High = std::max(Base.Distance, Base.Distance * 0.9f);
+			for (std::size_t Corner = 0; Corner < Count; ++Corner)
+			{
+				const float Along = Base.Normal[0] * At[Corner][0] + Base.Normal[1] * At[Corner][1] + Base.Normal[2] * At[Corner][2];
+				const float Slack = 0.021f * At[Corner][2];
+				if (Along < Low - Slack || Along > High + Slack)
+				{
+					return false;
+				}
+			}
+			return true;
+		}
+
+		/**
+		 * LaySceneryAll's answer, to the bit, with less work while the camera stands: a few polygons of a scene move (cloth,
+		 * machines) and the frame's order changes, but which polygon can lie on which only changes for those that moved.
+		 * So the pairs are kept (Under) and only the moved polygons' pairs are found again. While most corners change (the
+		 * camera moves) the whole pass runs as before. Why gets the polygons changed since the last frame and the way taken:
+		 * 0 nothing changed, 1 from the pairs, 2 the whole pass.
+		 */
+		void LayScenery(const std::vector<uint32>& Order, const std::vector<std::array<std::array<float, 3>, 4>>& Corners, const std::vector<uint32>& Counts,
+			std::vector<float>& Scale, std::array<int, 2>* Why = nullptr)
+		{
+			constexpr float Coplanar = 0.02f;
+			constexpr float Before = 0.001f;
+			static thread_local std::vector<uint32> LastOrder, LastCounts;
+			static thread_local std::vector<std::array<std::array<float, 3>, 4>> LastCorners;
+			static thread_local std::vector<float> LastScale;
+			static thread_local std::vector<FLaidShape> Shapes;
+			static thread_local std::vector<std::vector<uint32>> Under;
+			static thread_local bool bPairs = false;
+			static thread_local int Still = 0;
+			const std::size_t Total = Corners.size();
+			const bool bSameScene = LastCorners.size() == Total && LastCounts.size() == Counts.size();
+			std::vector<uint32> Changed;
+			std::vector<uint8_t> bChanged(Total, 0);
+			for (std::size_t Number = 0; Number < Total; ++Number)
+			{
+				if (!bSameScene || Counts[Number] != LastCounts[Number] || Corners[Number] != LastCorners[Number])
+				{
+					Changed.push_back(static_cast<uint32>(Number));
+					bChanged[Number] = 1;
+				}
+			}
+			const bool bFew = bSameScene && Changed.size() <= std::max<std::size_t>(32, Total / 20);
+			Still = bFew ? Still + 1 : 0;
+			const auto Keep = [&]()
+			{
+				LastOrder = Order;
+				LastCounts = Counts;
+				LastCorners = Corners;
+				LastScale = Scale;
+			};
+			const auto Tell = [&](int Way)
+			{
+				if (Why != nullptr)
+				{
+					*Why = {static_cast<int>(Changed.size()), Way};
+				}
+			};
+			if (bSameScene && Changed.empty() && Order == LastOrder)
+			{
+				Scale = LastScale;
+				Tell(0);
+				return;
+			}
+			// Finding every pair costs more than one whole pass: only once the camera has stood for two frames.
+			if (!bFew || (!bPairs && Still < 2))
+			{
+				bPairs = false;
+				LaySceneryAll(Order, Corners, Counts, Scale);
+				Keep();
+				Tell(2);
+				return;
+			}
+			const auto Pair = [&](uint32 Top, uint32 Base)
+			{
+				if (LaidMayLie(Corners[Top], Shapes[Top].Count, Shapes[Base]))
+				{
+					Under[Top].push_back(Base);
+				}
+			};
+			if (!bPairs)
+			{
+				Shapes.assign(Total, FLaidShape{});
+				Under.assign(Total, {});
+				std::vector<uint32> Across;
+				for (std::size_t Number = 0; Number < Total; ++Number)
+				{
+					Shapes[Number] = LaidShape(Corners[Number], Counts[Number]);
+					if (Shapes[Number].bUsed)
+					{
+						Across.push_back(static_cast<uint32>(Number));
+					}
+				}
+				// From left to right: each looks only at those starting before its right side.
+				std::sort(Across.begin(), Across.end(), [](uint32 A, uint32 B) { return Shapes[A].Box[0] < Shapes[B].Box[0]; });
+				for (std::size_t First = 0; First < Across.size(); ++First)
+				{
+					const uint32 A = Across[First];
+					for (std::size_t Second = First + 1; Second < Across.size() && Shapes[Across[Second]].Box[0] <= Shapes[A].Box[2]; ++Second)
+					{
+						const uint32 B = Across[Second];
+						if (LaidMeet(Shapes[A], Shapes[B]))
+						{
+							Pair(A, B);
+							Pair(B, A);
+						}
+					}
+				}
+				bPairs = true;
+			}
+			else if (!Changed.empty())
+			{
+				for (std::size_t Number = 0; Number < Total; ++Number)
+				{
+					if (bChanged[Number] != 0)
+					{
+						Under[Number].clear();
+						Shapes[Number] = LaidShape(Corners[Number], Counts[Number]);
+					}
+					else
+					{
+						std::erase_if(Under[Number], [&](uint32 Base) { return bChanged[Base] != 0; });
+					}
+				}
+				for (const uint32 A : Changed)
+				{
+					if (!Shapes[A].bUsed)
+					{
+						continue;
+					}
+					for (uint32 B = 0; B < Total; ++B)
+					{
+						if (B != A && Shapes[B].bUsed && LaidMeet(Shapes[A], Shapes[B]))
+						{
+							Pair(A, B);
+							if (bChanged[B] == 0)
+							{
+								Pair(B, A);
+							}
+						}
+					}
+				}
+			}
+			// The frame's order: each polygon against those of its pairs drawn before it, at their laid distance.
+			std::vector<float> Laid(Total, 0.0f);
+			std::vector<uint8_t> bDrawn(Total, 0);
+			for (const uint32 Number : Order)
+			{
+				if (Number >= Total || !Shapes[Number].bUsed)
+				{
+					continue;
+				}
+				float Factor = 1.0f;
+				for (const uint32 Base : Under[Number])
+				{
+					if (bDrawn[Base] == 0)
+					{
+						continue;
+					}
+					float Needed = 1.0f;
+					bool bLies = true;
+					for (std::size_t Corner = 0; Corner < Shapes[Number].Count && bLies; ++Corner)
+					{
+						const std::array<float, 3>& At = Corners[Number][Corner];
+						const std::array<float, 3>& Normal = Shapes[Base].Normal;
+						const float Along = Normal[0] * At[0] + Normal[1] * At[1] + Normal[2] * At[2];
+						bLies = !(std::abs(Along - Laid[Base]) > Coplanar * At[2] || std::abs(Along) <= 1e-6f);
+						if (bLies)
+						{
+							Needed = std::min(Needed, Laid[Base] / Along);
+						}
+					}
+					if (bLies)
+					{
+						Factor = std::min(Factor, Needed * (1.0f - Before));
+					}
+				}
+				Scale[Number] = std::max(Factor, 0.9f);
+				Laid[Number] = Shapes[Number].Distance * Scale[Number];
+				bDrawn[Number] = 1;
+			}
+			Keep();
+			Tell(1);
 		}
 	}
 
@@ -2039,6 +2341,8 @@ namespace Xeno
 		int SceneryShadowOnly = 0;
 		/** The last BuildWorld's triangles that blend (not opaque). */
 		int WorldBlended = 0;
+		std::array<int64_t, FSession::BuildStageCount> StageUsec{};
+		std::array<int, 2> LayWhy{};
 		/**
 		 * On stderr, XENO_TALLY_LOG=1: each piece not wholly from the pack although every upload under it has a picture (the
 		 * lookup's own failing); =2: every piece not wholly from the pack.
@@ -2488,6 +2792,8 @@ namespace Xeno
 			SceneryHits.clear();
 			SceneryMixed.clear();
 			PageStates.clear();
+			PageStatesKept.clear();
+			PageKeys.clear();
 			UsedIndices.clear();
 			// The palette hold's anchors are the scene's (SetOptions keeps them: the same scene drawn another way).
 			PaletteSeen[0].clear();
@@ -3048,6 +3354,37 @@ namespace Xeno
 			{
 				return Found->second;
 			}
+			// Kept from an earlier frame while nothing was uploaded over the page or its CLUT: the same uploads give the same
+			// pictures. Looked up again every PageStateAge frames all the same (a picture may have been learned meanwhile).
+			// Not for a frame report, which notes each lookup, nor for the port's own rows.
+			const FTexturePage Page = TextureViewPage(View);
+			const FClutPosition Clut = TextureViewClut(View);
+			const bool bKeep = Report == nullptr && Page.Y < FVram::Height && Clut.Y < FVram::Height;
+			FPageStateKept Now;
+			if (bKeep)
+			{
+				const int Wide = Page.Depth == ETextureDepth::Indexed4 ? 64 : Page.Depth == ETextureDepth::Indexed8 ? 128 : 256;
+				const int Colours = Page.Depth == ETextureDepth::Indexed4 ? 16 : Page.Depth == ETextureDepth::Indexed8 ? 256 : 0;
+				FVramRect Texels{}, Palette{};
+				Texels.X = static_cast<decltype(Texels.X)>(Page.X);
+				Texels.Y = static_cast<decltype(Texels.Y)>(Page.Y);
+				Texels.Width = static_cast<decltype(Texels.Width)>(Wide);
+				Texels.Height = static_cast<decltype(Texels.Height)>(256);
+				Palette.X = static_cast<decltype(Palette.X)>(Clut.X);
+				Palette.Y = static_cast<decltype(Palette.Y)>(Clut.Y);
+				Palette.Width = static_cast<decltype(Palette.Width)>(Colours);
+				Palette.Height = static_cast<decltype(Palette.Height)>(1);
+				Now.Lineage = Vram.Lineage();
+				Now.Texels = Vram.RevisionOver(Texels);
+				Now.Palette = Vram.RevisionOver(Palette);
+				Now.Frame = FramesAfter;
+				const auto Kept = PageStatesKept.find(View);
+				if (Kept != PageStatesKept.end() && Kept->second.Lineage == Now.Lineage && Kept->second.Texels == Now.Texels
+					&& Kept->second.Palette == Now.Palette && Now.Frame >= Kept->second.Frame && Now.Frame - Kept->second.Frame < PageStateAge)
+				{
+					return PageStates.emplace(View, Kept->second.State).first->second;
+				}
+			}
 			uint32 State = 0;
 			const FCallerScope Caller(PictureCaller, SceneryCaller);
 			for (const FBeetleTexturePart& Part : BeetleTextureParts(Vram, WholePage(View)))
@@ -3059,9 +3396,21 @@ namespace Xeno
 					State |= 1;
 				}
 			}
+			if (bKeep)
+			{
+				Now.State = State;
+				PageStatesKept[View] = Now;
+			}
 			return PageStates.emplace(View, State).first->second;
 		}
 		std::unordered_map<uint32, uint32> PageStates;
+		struct FPageStateKept
+		{
+			uint32 Lineage = 0, Texels = 0, Palette = 0, State = 0;
+			long long Frame = 0;
+		};
+		static constexpr long long PageStateAge = 60;
+		std::unordered_map<uint32, FPageStateKept> PageStatesKept;
 
 		/**
 		 * Pictures of the pack found through palettes that agree on every colour an upload's texels use: its texels show the
@@ -3866,8 +4215,9 @@ namespace Xeno
 					&& Corners[2].V == Corners[3].V;
 				std::vector<FBeetleTexturePart> Drawn;
 				bool bGaps = false;
-				if (Hit != nullptr && bAxisAligned && !bHitsOnly
-					&& PushSplit(Into, Vram, Blend, Corners, Look, Page, Clut, U0, V0, Wide, High, MinU, MinV, MaxU, MaxV, Facing, Drawn, bGaps))
+				const bool bSplit = Hit != nullptr && bAxisAligned && !bHitsOnly
+					&& PushSplit(Into, Vram, Blend, Corners, Look, Page, Clut, U0, V0, Wide, High, MinU, MinV, MaxU, MaxV, Facing, Drawn, bGaps);
+				if (bSplit)
 				{
 					++HdSplit;
 					DumpPath = "split " + std::to_string(Drawn.size()) + (bGaps ? " gaps" : "");
@@ -4259,6 +4609,20 @@ namespace Xeno
 		 * A polygon of a model laid in a map's or a battle stage's scene: textured from the page with the pack's pictures
 		 * laid in (its texels across 0-1, taps kept inside the polygon's texels) where the page has any, else from VRAM.
 		 */
+		/** A page's "page:" key, written once: it was formatted and allocated again for every polygon of the page. */
+		std::unordered_map<uint64, std::string> PageKeys;
+		const std::string& PageKeyOf(uint32 View, uint32 State)
+		{
+			std::string& Key = PageKeys[static_cast<uint64>(View) << 32 | State];
+			if (Key.empty())
+			{
+				char Text[32];
+				std::snprintf(Text, sizeof(Text), "page:%08x-%08x", View, State);
+				Key = Text;
+			}
+			return Key;
+		}
+
 		void PushScenery(FCollector& Into, const FVram& Vram, std::array<FCorner, 4> Corners, int Count, FLook Look, bool bTextured,
 			const FTexturePage& Page, const FClutPosition& Clut, EBlend Blend, const std::array<std::array<float, 3>, 4>* CornerNormals = nullptr)
 		{
@@ -4267,13 +4631,12 @@ namespace Xeno
 			const FCallerScope Caller(PictureCaller, SceneryCaller);
 			const bool bPictures = bTextured && Options.bHd && !Pack.empty() && Page.Y < FVram::Height && PageState(Vram, PageView) != 0;
 			// The page's picture of the pictures laid in now: each state its own (an animated palette's may change them).
-			char Key[32];
-			std::snprintf(Key, sizeof(Key), "page:%08x-%08x", PageView, bPictures ? PageState(Vram, PageView) : 0u);
+			const std::string& Key = PageKeyOf(PageView, bPictures ? PageState(Vram, PageView) : 0u);
 			// XENO_TRACE_PAGES=1 (checks): a line when a model's page with pictures is first drawn, with the build's number.
 			static const bool bTracePages = std::getenv("XENO_TRACE_PAGES") != nullptr;
 			if (static std::unordered_set<std::string> Traced; bTracePages && bPictures && Traced.insert(Key).second)
 			{
-				std::fprintf(stderr, "page first drawn: build %d scene %d %s page %d,%d clut %d,%d\n", TracedBuilds, SceneGeneration, Key, Page.X, Page.Y, Clut.X, Clut.Y);
+				std::fprintf(stderr, "page first drawn: build %d scene %d %s page %d,%d clut %d,%d\n", TracedBuilds, SceneGeneration, Key.c_str(), Page.X, Page.Y, Clut.X, Clut.Y);
 			}
 			// XENO_DUMP_OBJECTS=1 (checks): each scenery/object polygon drawn onto the 2D layer (a battle's links over its fade
 			// or HUD): its page, CLUT, texels, whether the page has pictures, and each upload under its texels with its name.
@@ -4342,7 +4705,7 @@ namespace Xeno
 					MaxV = std::max(MaxV, Corners[static_cast<std::size_t>(Corner)].V);
 				}
 				Dump("object %s: corners %d page %d,%d depth %d clut %d,%d uv %g..%g,%g..%g blend %d pictures %d %s:", bBattleToScreen ? "over layers" : "scene", Count, Page.X, Page.Y,
-					static_cast<int>(Page.Depth), Clut.X, Clut.Y, MinU, MaxU, MinV, MaxV, static_cast<int>(Blend), bPictures ? 1 : 0, Key);
+					static_cast<int>(Page.Depth), Clut.X, Clut.Y, MinU, MaxU, MinV, MaxV, static_cast<int>(Blend), bPictures ? 1 : 0, Key.c_str());
 				for (const FBeetleTexturePart& Part : PartsUnder(Vram, Page, Clut, static_cast<int>(MinU), static_cast<int>(MinV),
 						 static_cast<int>(std::ceil(MaxU)) - static_cast<int>(MinU) + 1, static_cast<int>(std::ceil(MaxV)) - static_cast<int>(MinV) + 1))
 				{
@@ -12272,6 +12635,9 @@ namespace Xeno
 				Info.bCover = Latest->Cover.bShown;
 				Info.bCoverScreen = Latest->Cover.bScreen;
 				Info.CoverTaken = Latest->Cover.Taken;
+				Info.CoverBrightness = static_cast<int>(Latest->Cover.Brightness);
+				Info.bCoverAdditive = Latest->Cover.bAdditive;
+				Info.bCoverPicture = I.ScreenPictures.count(Latest->Cover.Taken) != 0;
 				Info.ScreenInVram = static_cast<int>(Latest->ScreenInVram.size());
 			}
 			Info.Map = Context.RunningMap;
@@ -12294,6 +12660,8 @@ namespace Xeno
 				Info.bSceneDrawn = Frame->bSceneDrawn;
 				Info.Tick = static_cast<int>(Frame->Tick);
 				Info.Characters = static_cast<int>(Frame->Characters.size());
+				Info.GearsDrawn = static_cast<int>(std::count_if(Frame->Order.begin(), Frame->Order.end(),
+					[](const FFieldDrawItem& Entry) { return Entry.Kind == EFieldDrawKind::Gear; }));
 				Info.Background = {Frame->Background.R, Frame->Background.G, Frame->Background.B};
 				Info.ProjectionDistance = static_cast<float>(std::max<uint16>(Frame->View.ProjectionDistance, 1));
 			}
@@ -12838,9 +13206,29 @@ namespace Xeno
 		return FVram::Rows;
 	}
 
+	std::array<int64_t, FSession::BuildStageCount> FSession::BuildStageUsec() const
+	{
+		return Impl->StageUsec;
+	}
+
+	std::array<int, 2> FSession::LayWhy() const
+	{
+		return Impl->LayWhy;
+	}
+
 	void FSession::BuildWorld(std::vector<FSurface>& Out)
 	{
 		FImpl& I = *Impl;
+		// The stages' times (BuildStageUsec): Mark gives the time since the last mark to a stage.
+		I.StageUsec = {};
+		I.LayWhy = {};
+		auto Marked = std::chrono::steady_clock::now();
+		const auto Mark = [&I, &Marked](std::size_t Stage)
+		{
+			const auto Now = std::chrono::steady_clock::now();
+			I.StageUsec[Stage] += std::chrono::duration_cast<std::chrono::microseconds>(Now - Marked).count();
+			Marked = Now;
+		};
 		I.bCountLayer = false;
 		I.PaletteHeldLookups = 0;
 		// For checks (Unhandled): the triangles of the scene that blend, however BuildWorld returns.
@@ -13109,11 +13497,13 @@ namespace Xeno
 		// meet along a jagged line where their planes cross). So each drawn polygon that lies on an earlier one in the
 		// frame's order is moved nearer the eye along its lines of sight (scaled toward the eye: the same pixels on the
 		// screen), just past that one's plane (FieldLaying): the depth buffer then gives the PS1's order.
+		Mark(0);
 		std::vector<float> LaidScale(Scene.Polygons.size(), 1.0f);
 		if (std::getenv("XENO_WITHOUT_LAYING") == nullptr)
 		{
-			LayScenery(Scenery.DrawOrder, Placed, PlacedCount, LaidScale);
+			LayScenery(Scenery.DrawOrder, Placed, PlacedCount, LaidScale, &I.LayWhy);
 		}
+		Mark(1);
 		// The ground drawn whole (XENO_GROUND) and lit (08.12.2026): with each polygon's own face normal the light steps at
 		// every polygon edge of a floor that is not flat - thin lines across a chart whose picture runs on unbroken. Each
 		// corner of a chart's polygon takes the mean of the faces meeting at its place (the drawn polygons sharing the
@@ -13132,6 +13522,7 @@ namespace Xeno
 			return FaceNormal(A, B, C);
 		};
 		// Each corner's normal: the mean of the faces at its place within SmoothCrease of the polygon's own.
+		std::vector<std::array<float, 3>> OwnOnly(1);
 		const auto SmoothedNormals = [&](std::size_t Number, std::size_t Count) {
 			std::array<std::array<float, 3>, 4> Smooth{};
 			const std::array<float, 3> Own = PlacedNormal(Number);
@@ -13139,7 +13530,10 @@ namespace Xeno
 			{
 				std::array<float, 3> Sum{};
 				const auto Found = FacesAt.find(PlaceKey(Placed[Number][Corner]));
-				for (const std::array<float, 3>& Face : Found != FacesAt.end() ? Found->second : std::vector<std::array<float, 3>>{Own})
+				// A reference, not a copy (the conditional of the map's vector and a temporary one copied it at every corner).
+				OwnOnly[0] = Own;
+				const std::vector<std::array<float, 3>>& Faces = Found != FacesAt.end() ? Found->second : OwnOnly;
+				for (const std::array<float, 3>& Face : Faces)
 				{
 					const float Along = Face[0] * Own[0] + Face[1] * Own[1] + Face[2] * Own[2];
 					if (std::abs(Along) >= SmoothCrease)
@@ -13170,6 +13564,7 @@ namespace Xeno
 				}
 			}
 		}
+		Mark(2);
 		std::map<std::array<int, 4>, std::array<float, 2>> ScreenCorners;
 		for (std::size_t Number = 0; Number < Scene.Polygons.size(); ++Number)
 		{
@@ -13348,6 +13743,8 @@ namespace Xeno
 			}
 		}
 
+		Mark(3);
+
 		// XENO_GROUND_DUMP on the field (07.12.2026): every textured opaque polygon of the map's scene, drawn this frame or
 		// not, noted each frame (a page whose pictures change marks its polygons unstable), into <folder>/map<N>.
 		if (!I.GroundDump.Folder.empty() && !I.Tour.bOn)
@@ -13456,6 +13853,8 @@ namespace Xeno
 				++I.SceneryShadowOnly;
 			}
 		}
+
+		Mark(4);
 
 		// The characters' sprites and shadows: quads already in view space. A character's key is its actor << 3 and its pass
 		// (FieldFrameCapture.cpp); soft shadows go only under actors drawn this frame, not under ones kept invisible.
@@ -14030,6 +14429,7 @@ namespace Xeno
 				I.Dump(" -> %s\n", I.DumpPath.c_str());
 			}
 		}
+		Mark(5);
 		// The showcase (FImpl::FShowcase): the leader is the sprite made from the party's first file, drawn whole this frame.
 		if (!I.Showcase.Signatures.empty())
 		{
@@ -14181,6 +14581,7 @@ namespace Xeno
 			I.AddFieldGears(Into, Vram, *Frame);
 			I.AddFieldSpriteModels(Into, Vram, *Frame);
 		}
+		Mark(6);
 	}
 
 	void FSession::BuildScreen(std::vector<FSurface>& Out)

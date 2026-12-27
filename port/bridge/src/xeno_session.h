@@ -273,6 +273,11 @@ namespace Xeno
 		int LeaderFrame = -1;
 		bool bMessageOpen = false;
 		int Characters = 0;
+		/** The draw entries the field's gears have this frame (0: none of them is drawn). */
+		int GearsDrawn = 0;
+		/** For the log around a door: the cover's brightness, whether it adds, whether its picture was given, the scene drawn. */
+		int CoverBrightness = 0;
+		bool bCoverAdditive = false, bCoverPicture = false;
 		std::array<uint8_t, 3> Background{};
 		float ProjectionDistance = 512.0f;
 		/** Textured primitives of the last frame built: by the pack's upload names, by the drawn rectangle's, from VRAM. */
@@ -820,6 +825,15 @@ namespace Xeno
 
 		/** The scenery and the characters (sprites, shadows, particles) in Godot's view space. */
 		void BuildWorld(std::vector<FSurface>& Out);
+
+		/**
+		 * For the FPS counter: the last BuildWorld's microseconds by stage, on the field (all 0 elsewhere): placing the
+		 * corners, laying (LayScenery), the ground's normals, the scenery drawn, the shadow casters, the sprites, the rest.
+		 */
+		static constexpr int BuildStageCount = 7;
+		std::array<int64_t, BuildStageCount> BuildStageUsec() const;
+		/** The last BuildWorld's laying: polygons whose corners changed, and the way taken (0 nothing changed, 1 from the kept pairs, 2 the whole pass). */
+		std::array<int, 2> LayWhy() const;
 		/** The 2D layer (message windows, menus, fades) in screen pixels of 320 x 224, as runs in drawing order. */
 		void BuildScreen(std::vector<FSurface>& Out);
 		/**

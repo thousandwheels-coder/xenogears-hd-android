@@ -1,3 +1,4 @@
+#include <chrono>
 #include "xeno_core.h"
 #include "xeno_discs.h"
 #include "xeno_pack_zip.h"
@@ -35,6 +36,9 @@ namespace godot
 			return Out;
 		}
 
+		/** For the FPS counter: add_surface_from_arrays' time, the surfaces and vertices, summed until fill_world reads them. */
+		static int64_t GSendUsec = 0, GSurfaces = 0, GVertices = 0;
+
 		void AddSurface(ArrayMesh& Mesh, const Xeno::FMeshBuffers& Buffers)
 		{
 			const int64_t Count = static_cast<int64_t>(Buffers.Vertices());
@@ -46,16 +50,15 @@ namespace godot
 			Uvs.resize(Count);
 			PackedVector3Array Normals;
 			Normals.resize(Count);
-			for (int64_t Vertex = 0; Vertex < Count; ++Vertex)
+			// Straight into the arrays' memory: a set() a vertex and array is a call into Godot each.
+			static_assert(sizeof(Vector3) == 3 * sizeof(float) && sizeof(Vector2) == 2 * sizeof(float) && sizeof(Color) == 4 * sizeof(float));
+			const std::size_t Vertices = static_cast<std::size_t>(Count);
+			if (Vertices != 0)
 			{
-				const float* P = &Buffers.Pos[static_cast<std::size_t>(Vertex) * 3];
-				const float* C = &Buffers.Color[static_cast<std::size_t>(Vertex) * 4];
-				const float* T = &Buffers.Uv[static_cast<std::size_t>(Vertex) * 2];
-				const float* N = &Buffers.Normal[static_cast<std::size_t>(Vertex) * 3];
-				Normals.set(Vertex, Vector3(N[0], N[1], N[2]));
-				Positions.set(Vertex, Vector3(P[0], P[1], P[2]));
-				Colors.set(Vertex, Color(C[0], C[1], C[2], C[3]));
-				Uvs.set(Vertex, Vector2(T[0], T[1]));
+				std::memcpy(Positions.ptrw(), Buffers.Pos.data(), Vertices * sizeof(Vector3));
+				std::memcpy(Colors.ptrw(), Buffers.Color.data(), Vertices * sizeof(Color));
+				std::memcpy(Uvs.ptrw(), Buffers.Uv.data(), Vertices * sizeof(Vector2));
+				std::memcpy(Normals.ptrw(), Buffers.Normal.data(), Vertices * sizeof(Vector3));
 			}
 			Array Arrays;
 			Arrays.resize(Mesh::ARRAY_MAX);
@@ -70,12 +73,20 @@ namespace godot
 			const BitField<Mesh::ArrayFormat> Format = (Mesh::ARRAY_CUSTOM_RGBA_FLOAT << Mesh::ARRAY_FORMAT_CUSTOM0_SHIFT)
 				| (Mesh::ARRAY_CUSTOM_RGBA_FLOAT << Mesh::ARRAY_FORMAT_CUSTOM1_SHIFT) | (Mesh::ARRAY_CUSTOM_RGBA_FLOAT << Mesh::ARRAY_FORMAT_CUSTOM2_SHIFT)
 				| (Mesh::ARRAY_CUSTOM_RGBA_FLOAT << Mesh::ARRAY_FORMAT_CUSTOM3_SHIFT);
+			const auto Sent = std::chrono::steady_clock::now();
 			Mesh.add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, Arrays, Array(), Dictionary(), Format);
+			GSendUsec += std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - Sent).count();
+			GSurfaces += 1;
+			GVertices += Count;
 		}
 	}
 
 	namespace
 	{
+		/** For the FPS counter: the last fill_world's build and mesh times, in microseconds. */
+		static int64_t GBuildUsec = 0, GMeshUsec = 0;
+		static int64_t GMeshSendUsec = 0, GMeshSurfaces = 0, GMeshVertices = 0;
+
 		/** A pack picture's file: from the pack's zip when the path is under one (xeno_pack_zip.h), else from the disk. */
 		PackedByteArray ReadPackBytes(const std::string& Path)
 		{
@@ -747,13 +758,17 @@ namespace godot
 		Out["map"] = Info.Map;
 		Out["field"] = Info.bField;
 		Out["running"] = Info.bRunning;
-		Out["scene_drawn"] = Info.bSceneDrawn;
 		Out["tick"] = Info.Tick;
 		Out["leader"] = Info.Leader;
 		Out["leader_position"] = Vector3i(Info.LeaderPosition[0], Info.LeaderPosition[1], Info.LeaderPosition[2]);
 		Out["leader_frame"] = Info.LeaderFrame;
 		Out["message_open"] = Info.bMessageOpen;
 		Out["characters"] = Info.Characters;
+		Out["gears_drawn"] = Info.GearsDrawn;
+		Out["cover_brightness"] = Info.CoverBrightness;
+		Out["cover_additive"] = Info.bCoverAdditive;
+		Out["cover_picture"] = Info.bCoverPicture;
+		Out["scene_drawn"] = Info.bSceneDrawn;
 		Out["background"] = Color(Info.Background[0] / 255.0f, Info.Background[1] / 255.0f, Info.Background[2] / 255.0f);
 		Out["projection_distance"] = Info.ProjectionDistance;
 		Out["hd_upload"] = Info.HdUpload;
@@ -840,6 +855,19 @@ namespace godot
 		Out["screen_in_vram"] = Info.ScreenInVram;
 		Out["card_level"] = Info.CardLevel;
 		Out["player_controlled"] = Info.bPlayerControlled;
+		Out["build_usec"] = GBuildUsec;
+		Out["mesh_usec"] = GMeshUsec;
+		PackedInt64Array Stages;
+		for (const int64_t Usec : Session.BuildStageUsec())
+		{
+			Stages.push_back(Usec);
+		}
+		Out["stage_usec"] = Stages;
+		Out["lay_changed"] = Session.LayWhy()[0];
+		Out["lay_order"] = Session.LayWhy()[1];
+		Out["mesh_send_usec"] = GMeshSendUsec;
+		Out["mesh_surfaces"] = GMeshSurfaces;
+		Out["mesh_vertices"] = GMeshVertices;
 		Out["menu_locked"] = Info.bMenuLocked;
 		Out["waiting"] = Info.Waiting;
 		Out["scene_lines"] = Info.SceneLines;
@@ -901,8 +929,17 @@ namespace godot
 
 	Array XenoCore::fill_world(const Ref<ArrayMesh>& mesh)
 	{
+		const auto From = std::chrono::steady_clock::now();
 		Session.BuildWorld(World);
-		return FillMesh(mesh, World);
+		const auto Built = std::chrono::steady_clock::now();
+		GSendUsec = GSurfaces = GVertices = 0;
+		Array Made = FillMesh(mesh, World);
+		GMeshSendUsec = GSendUsec;
+		GMeshSurfaces = GSurfaces;
+		GMeshVertices = GVertices;
+		GBuildUsec = std::chrono::duration_cast<std::chrono::microseconds>(Built - From).count();
+		GMeshUsec = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - Built).count();
+		return Made;
 	}
 
 	Array XenoCore::fill_screen(const Ref<ArrayMesh>& mesh)

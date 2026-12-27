@@ -134,7 +134,10 @@ const KNOWN_PAD_NAMES := {JOY_BUTTON_A: "A", JOY_BUTTON_B: "B", JOY_BUTTON_X: "X
 ## review; Tab held for the turbo in _process): never a pad button's.
 const RESERVED_KEYS := [KEY_F1, KEY_F2, KEY_F3, KEY_F4, KEY_F5, KEY_F6, KEY_F7, KEY_F8, KEY_F9, KEY_F11, KEY_ESCAPE, KEY_TAB, KEY_SPACE]
 ## The left stick's push that holds a direction, unless the player set another.
-const STICK_DEAD_ZONE := 0.5
+const STICK_DEAD_ZONE := 0.25
+## A gamepad's left stick pushed this far holds Circle (the field's run); once there, down to STICK_RUN_OUT.
+const STICK_RUN_IN := 0.98
+const STICK_RUN_OUT := 0.94
 ## The view's input as Weltall's defaults give it (ControlBindings.cpp, PadActions.cpp): the mouse turns 0.585 degrees a
 ## count at the middle of ten sensitivity levels (each four levels a tripling), a wheel notch zooms an eighth of a halving;
 ## the right stick turns 180 degrees and zooms one halving a second pushed all the way (each four levels a doubling),
@@ -232,6 +235,11 @@ const SUN_TRAVELS := Vector3(0.9, 0.85, -0.5)
 const TEXTURE_BUDGET_USEC := 4000
 ## The frame's VRAMs (xeno_session.h EVramSource): the scene's, the 2D layer's own (a menu's, the notice's), the overlay's.
 const VRAM_SOURCES := 3
+
+## A scenery page on a frame already past its time: one at most, this long after the one before. A phone slower than the
+## game's pace has only such frames, and its pages would otherwise never go up (the scenery left in the original's texels).
+const LATE_PAGE_USEC := 100000
+var late_page_at := 0
 
 var core := XenoCore.new()
 var world_mesh := ArrayMesh.new()
@@ -331,6 +339,25 @@ var touch_menu: VBoxContainer
 var touch_pad: Control
 ## The frames-per-second counter (touch menu, "FPS counter"; fps=1|0 in args.txt): off unless asked for.
 var fps_label: Label
+## For the counter: microseconds spent since its last line in the game's frames, in building their picture and in texture
+## uploads, the longest process of the live game, and the processes counted.
+var perf_game := 0
+var perf_picture := 0
+var perf_textures := 0
+var perf_worst := 0
+var perf_frames := 0
+## Parts of the picture's time: the scenery built and handed to the engine, the 2D layer, the game's state read.
+var perf_world := 0
+var perf_flat := 0
+var perf_info := 0
+var perf_build := 0
+var perf_mesh := 0
+var perf_stages: Array[int] = [0, 0, 0, 0, 0, 0, 0]
+var perf_send := 0
+var perf_lay_ways: Array[int] = [0, 0, 0]
+var perf_lay_changed := 0
+var perf_surfaces := 0
+var perf_vertices := 0
 ## The pack's folder was missing or empty: the original's pictures, said once the game runs.
 var pack_missing := false
 ## The pack in use gives no whole frames and no ground (1.8's unpacked folder or zip, or the one zip unpacked) and no
@@ -402,6 +429,13 @@ var movie_shown := -1
 ## the movie's picture or its replacement video with the movie's own mesh (_show_flat).
 var movie_subtitle_shown := 0
 var cover_taken := 0
+## The picture grabbed for a door, shown whole from the grab until the game's own cross-fade has taken over (no black
+## frame between the two): for HOLD_REFRESHES pictures whatever the game says, then as long as the new map draws no scene.
+var hold_rect: TextureRect
+var hold_taken := 0
+var hold_left := 0
+var hold_at := -1000
+const HOLD_REFRESHES := 3
 var lit := true
 var hd := true
 ## F3 goes round all HD -> scenery only -> off: "scenery only" keeps the pack's pictures for the scenery, models, portraits
@@ -450,6 +484,68 @@ var pixel_smooth := true
 const DARK_STRENGTHS := [0.0, 1.5, 3.0]
 const DARK_NAMES := ["выкл", "слабо", "сильнее"]
 const SETTINGS_FILE := "user://settings.cfg"
+## Miniature effect (tilt-shift): a fixed blur at the top and bottom of the 3D picture, under the 2D layer, only while the
+## player walks a field or the world map. Off unless chosen (F1 panel, the touch menu; miniature=0|1|2).
+const MINI_NAMES := ["выкл", "слабо", "сильно"]
+## The blur's widest radius as a share of the screen's height, by level.
+const MINI_RADII := [0.0, 0.007, 0.014]
+## The blur and the dust go on through the field's cutscenes while no gear is drawn (people talking).
+## Control held this long before the blur comes in, so that a short script does not make it blink; the fade's length.
+const MINI_DELAY := 0.4
+const MINI_FADE := 0.35
+var mini_level := 0
+var mini_nodes: Array[Node] = []
+var mini_material: ShaderMaterial
+var mini_wanted := false
+var mini_held := 0.0
+var mini_amount := 0.0
+var mini_buttons: Array[Button] = []
+var touch_miniature: Button
+## The 3D picture drawn smaller and scaled up (FSR 1, or plain bilinear); the 2D layer stays sharp. render=0..4.
+const RENDER_SCALES := [1.0, 0.77, 0.67, 0.67, 0.5]
+const RENDER_FSR := [false, true, true, false, true]
+const RENDER_NAMES := ["100%", "77% FSR", "67% FSR", "67% simple", "50% FSR"]
+var render_level := 0
+var touch_render: Button
+## The light's one setting (menu "Light", F2): off -> no SSAO -> on. lit says on or off, light_quality 1 is without SSAO
+## (lightq=0|1).
+var light_quality := 0
+var touch_light: Button
+## Dust: slow motes in the 3D scene itself, standing in the world as the walls do (the core's view transform moves them
+## with it, as it turns the sun), hidden behind what is nearer, under the miniature blur. A box of them round the leader,
+## wrapping round as the party walks. Field maps and battles; off or on: F1 panel, the touch menu; dust=0|1.
+const DUST_COUNT := 140
+## Without control, a moving camera takes the motes away, quickly, until control is back.
+## Shift: how far the picture may move from where control was lost, in half screen heights.
+const DUST_CUT_SHIFT := 0.08
+const DUST_CUT_FADE := 0.25
+const DUST_CUT_RETURN := 0.3
+var dust_cut := false
+var dust_free_held := 0.0
+var dust_anchor := Transform3D.IDENTITY
+var dust_anchor_distance := 0.0
+var dust_anchored := false
+var dust_mode := 0
+const DUST_MODE_NAMES := ["выкл", "вкл"]
+const DUST_MODE_TOUCH := ["off", "on"]
+var dust_material: ShaderMaterial
+## The box's size is set from how much the camera shows at the leader (view units), once a map.
+var dust_half := 0.0
+var dust_node: MultiMeshInstance3D
+var dust_controlled := false
+var dust_free := false
+var dust_half_sure := false
+var dust_on_field := false
+var dust_depth := 0.0
+## How far the motes have been carried up or down with the camera, and the height it looked at last (NAN: none yet).
+var dust_lift := 0.0
+var dust_looks := NAN
+var dust_in_battle := false
+var dust_map := -1
+var dust_held := 0.0
+var dust_amount := 0.0
+var dust_buttons: Array[Button] = []
+var touch_dust: Button
 var dark_level := 1
 var dark_layer: CanvasLayer
 ## F8, the battle effects' flashes: the whole screen brightened for a few frames as an attack or an Ether lands. Measured
@@ -662,6 +758,9 @@ var controls_from := "built-in"
 var analog_move := false
 var stick_dead_zone := STICK_DEAD_ZONE
 var stick_now := [128, 128, 0]
+## The leader can be run now (on a field, under the player's control), and a gamepad's stick is pushed all the way.
+var can_run := false
+var pad_stick_full := false
 var analog_now := false
 ## A script's stick (@stick=): [x, y] passed with its directions, or empty.
 var script_stick := []
@@ -693,6 +792,12 @@ const ITEM_LISTS := ["Предметы", "Оружие", "Аксессуары",
 ## and its English, the terms as the USA disc has them. _t gives a line in the shell's language (ui_lang); a line with
 ## %-substitutions is looked up whole, before the %; a line missing here stays Russian (tools/ui_text_check.py lists those).
 const UI_EN := {
+	"Пыль: ": "Dust: ",
+	"везде": "everywhere",
+	"Эффект миниатюры: ": "Miniature effect: ",
+	"сильно": "strong",
+	"без гиров": "no gears",
+	"все": "all",
 	# The levels of F7 and F8, the window's title.
 	"выкл": "off",
 	"вкл": "on",
@@ -901,6 +1006,10 @@ func _ready() -> void:
 			hd = level > 0
 			hd_sprites = level == 2
 	lit = args.get("light", "1") == "1"
+	if not args.has("light") and not unattended:
+		var kept_light := ConfigFile.new()
+		if kept_light.load(SETTINGS_FILE) == OK:
+			lit = bool(kept_light.get_value("display", "light", lit))
 	# gpu_ms=1 (for checks): the GPU's time per frame measured; its mean over the frames since the last shot printed with each shot.
 	if args.get("gpu_ms", "0") == "1":
 		gpu_measure = true
@@ -1152,6 +1261,9 @@ func _ready() -> void:
 	var dark_material := ShaderMaterial.new()
 	dark_material.shader = _dark_shader()
 	dark_rect.material = dark_material
+	var dark_copy := BackBufferCopy.new()
+	dark_copy.copy_mode = BackBufferCopy.COPY_MODE_VIEWPORT
+	dark_layer.add_child(dark_copy)
 	dark_layer.add_child(dark_rect)
 	add_child(dark_layer)
 	_apply_dark()
@@ -1183,6 +1295,10 @@ func _ready() -> void:
 	wave_node.visible = false
 	wave_layer.add_child(wave_node)
 	add_child(wave_layer)
+	_build_dust(self, args)
+	_build_miniature(wave_layer, args)
+	_build_render_scale(args)
+	_build_light(args)
 	quit_after = float(args.get("quit_after", "0"))
 	live_shot_dir = _from_root(args.get("shot_dir", "out/shots/live"))
 	for timed in String(args.get("at", "")).split(",", false):
@@ -1322,6 +1438,8 @@ func _feed_sound() -> void:
 
 
 func _process(delta: float) -> void:
+	_fade_miniature(delta)
+	_follow_dust(delta)
 	if gpu_measure:
 		gpu_ms_sum += RenderingServer.viewport_get_measured_render_time_gpu(get_viewport().get_viewport_rid())
 		gpu_ms_frames += 1
@@ -1468,6 +1586,7 @@ func _process(delta: float) -> void:
 	var pace := core.game_pace()
 	var runs := core.program_runs()
 	var stepped := false
+	var perf_from := Time.get_ticks_usec()
 	while is_processing() and vblanks_due >= core.vblanks_per_frame():
 		vblanks_due -= core.vblanks_per_frame()
 		_step(_review_buttons(_held()) if review else _held(), true)
@@ -1478,13 +1597,20 @@ func _process(delta: float) -> void:
 		if pace > 1 and (core.program_runs() != runs or core.game_pace() == 1):
 			vblanks_due = 0
 			break
+	var perf_stepped := Time.get_ticks_usec()
+	perf_game += perf_stepped - perf_from
 	if stepped:
 		_refresh()
+	perf_picture += Time.get_ticks_usec() - perf_stepped
 	_feed_sound()
 	last_build_usec = Time.get_ticks_usec() - now
 	# Pictures loaded meanwhile go up to the GPU within the frame's budget; the next build draws them.
+	var perf_built := Time.get_ticks_usec()
 	_pump_textures(TEXTURE_BUDGET_USEC, now)
 	var fed := Time.get_ticks_usec()
+	perf_textures += fed - perf_built
+	perf_worst = maxi(perf_worst, fed - now)
+	perf_frames += 1
 	if first_second.is_empty() and fed - live_started >= 1000000:
 		# The first second (the map's pages are built in it: the frame stalls) apart, for the steady figures.
 		first_second = [fed, live_frames, sound_pushed, _skips()]
@@ -2033,9 +2159,11 @@ func _pump_textures(budget_usec: int, frame_started: int = -1) -> void:
 	if late:
 		since = started
 		budget_usec = LATE_PICTURES_USEC
+	var page_turn := late and started - late_page_at >= LATE_PAGE_USEC
 	var uploaded := 0
 	for key in loading.keys():
-		if late and not figure_group.has(key):
+		var page := String(key).begins_with("page:")
+		if late and not figure_group.has(key) and not (page and page_turn):
 			continue
 		var entry: Array = loading[key]
 		if not WorkerThreadPool.is_task_completed(entry[1]):
@@ -2058,6 +2186,9 @@ func _pump_textures(budget_usec: int, frame_started: int = -1) -> void:
 		if ahead:
 			_touch_scene_picture(key)
 		uploaded += 1
+		if late and page:
+			page_turn = false
+			late_page_at = started
 		if Time.get_ticks_usec() - since >= budget_usec:
 			break
 	if uploaded > 0:
@@ -2327,7 +2458,9 @@ func _review_note(info: Dictionary) -> void:
 
 
 func _refresh() -> void:
+	var perf_at := Time.get_ticks_usec()
 	var info := core.info()
+	perf_info += Time.get_ticks_usec() - perf_at
 	if review:
 		_review_note(info)
 	var place := "%d/%d/%d" % [info.get("program", -1), info.get("map", -1), info.get("screen", -1)]
@@ -2350,8 +2483,10 @@ func _refresh() -> void:
 	# A battle is drawn as the PS1 draws it: unlit, in its frame's drawing order (the bridge says so, info.unlit).
 	var unlit: bool = info.get("unlit", false)
 	sun.visible = lit and not unlit
-	environment.ssao_enabled = lit and not unlit
+	environment.ssao_enabled = lit and not unlit and light_quality == 0
+	perf_at = Time.get_ticks_usec()
 	var surfaces := core.fill_world(world_mesh)
+	perf_world += Time.get_ticks_usec() - perf_at
 	_log_hd(0, 0, 0)
 	if hd_sync:
 		# The pack's own pictures this frame asked for, loaded now; the frame built again with them.
@@ -2360,7 +2495,19 @@ func _refresh() -> void:
 		if _load_pictures_now():
 			surfaces = core.fill_world(world_mesh)
 			_log_hd(1, hd_sync_loaded - loaded_before, Time.get_ticks_usec() - sync_started)
+	perf_at = Time.get_ticks_usec()
 	info = core.info()
+	perf_info += Time.get_ticks_usec() - perf_at
+	perf_build += int(info.get("build_usec", 0))
+	perf_mesh += int(info.get("mesh_usec", 0))
+	var stages: PackedInt64Array = info.get("stage_usec", PackedInt64Array())
+	for stage in mini(stages.size(), perf_stages.size()):
+		perf_stages[stage] += stages[stage]
+	perf_send += int(info.get("mesh_send_usec", 0))
+	perf_lay_ways[clampi(int(info.get("lay_order", 0)), 0, 2)] += 1
+	perf_lay_changed = maxi(perf_lay_changed, int(info.get("lay_changed", 0)))
+	perf_surfaces = int(info.get("mesh_surfaces", 0))
+	perf_vertices = int(info.get("mesh_vertices", 0))
 	if info.map_loads != page_loads:
 		# A new scene: its pages are other textures under the same keys (the bridge forgot them as ready itself).
 		page_loads = info.map_loads
@@ -2403,10 +2550,44 @@ func _refresh() -> void:
 	if not world_charts.is_empty():
 		_drop_world_charts()
 	_show_wave(core.screen_wave())
+	# Not in movies, nor on the field while a script holds the player with a gear drawn. Battles always
+	# (the battle's HUD is on the 2D layer, over the effects).
+	var no_movie: bool = int(info.get("movie_number", -1)) < 0
+	var fighting: bool = no_movie and info.get("battle", false)
+	var playable: bool = no_movie and not info.get("battle", false)
+	var controlled: bool = playable and info.get("player_controlled", false)
+	var scene: bool = int(info.get("gears_drawn", 0)) == 0
+	mini_wanted = controlled or fighting or (playable and scene and info.get("field", false))
+	# Dust: where the blur shows.
+	# The dust follows the blur's choice for cutscenes; a map is judged, and its box sized for good, under real control.
+	dust_controlled = mini_wanted
+	dust_free = controlled or fighting
+	# A game menu opens over the field, which still counts as under control (menu_mode is -1 with none running), and a
+	# message may offer a choice: Circle would cancel there.
+	can_run = controlled and info.get("field", false) and int(info.get("menu_mode", -1)) < 0 and not info.get("message_open", false)
+	dust_on_field = info.get("field", false) or fighting
+	var here := int(info.get("map", -1))
+	# A battle has its own box, and so has the field after it.
+	if here != dust_map or fighting != dust_in_battle:
+		dust_in_battle = fighting
+		dust_map = here
+		dust_held = 0.0
+		dust_amount = 0.0
+		dust_half = 0.0
+		dust_half_sure = false
+		dust_depth = 0.0
+		dust_looks = NAN
+		dust_cut = false
+		dust_anchored = false
+	_place_dust(info)
+	perf_at = Time.get_ticks_usec()
 	var runs := core.fill_flat(flat_meshes)
 	if hd_sync and _load_pictures_now():
 		runs = core.fill_flat(flat_meshes)
+	perf_flat += Time.get_ticks_usec() - perf_at
+	perf_at = Time.get_ticks_usec()
 	info = core.info()
+	perf_info += Time.get_ticks_usec() - perf_at
 	if info.screen_size != screen_size:
 		screen_size = info.screen_size
 		for key in materials.keys():
@@ -2492,11 +2673,13 @@ func _follow_pictures(info: Dictionary) -> void:
 	if taken != cover_taken:
 		cover_taken = taken
 		if taken > 0:
-			var shown := get_viewport().get_texture().get_image()
+			var shown := _grab_without_hud()
 			if shown != null:
+				_keep_hold(shown, taken)
 				var whole := core.take_screen_picture(shown, taken)
 				_set_texture("cover:", whole)
 				_keep_screen(taken, whole)
+	_show_hold(info)
 	var picture: int = info.get("movie_picture", 0)
 	if picture != movie_shown:
 		movie_shown = picture
@@ -2523,6 +2706,60 @@ func _follow_pictures(info: Dictionary) -> void:
 ## (xeno_session.cpp, ScreensKept).
 const SCREENS_KEPT := 3
 var screens_kept: Array[String] = []
+## The window's picture without the port's own buttons and counter: they showed twice in a door's cross-fade. The frame is
+## drawn again with them hidden, not sent to the screen.
+func _grab_without_hud() -> Image:
+	var hidden: Array[CanvasLayer] = []
+	for child in get_children():
+		if child is CanvasLayer and child.visible and (child.layer == 90 or child.layer == 95):
+			child.visible = false
+			hidden.append(child)
+	if not hidden.is_empty():
+		RenderingServer.force_draw(false)
+	var shown := get_viewport().get_texture().get_image()
+	for layer in hidden:
+		layer.visible = true
+	return shown
+
+
+func _keep_hold(image: Image, taken: int) -> void:
+	if hold_rect == null:
+		var layer := CanvasLayer.new()
+		layer.layer = 80
+		add_child(layer)
+		hold_rect = TextureRect.new()
+		hold_rect.set_anchors_preset(Control.PRESET_FULL_RECT)
+		hold_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		hold_rect.stretch_mode = TextureRect.STRETCH_SCALE
+		hold_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		hold_rect.visible = false
+		layer.add_child(hold_rect)
+	var opaque: Image = image.duplicate()
+	opaque.convert(Image.FORMAT_RGB8)
+	hold_rect.texture = ImageTexture.create_from_image(opaque)
+	hold_taken = taken
+	# Not again right after: a map taking the screen over and over must not freeze it.
+	if absi(frames_run - hold_at) > 30:
+		hold_left = HOLD_REFRESHES
+	hold_at = frames_run
+
+
+## Right after the grab, the grabbed picture as it was; then, while the field's cover is up and the new map draws nothing
+## yet, at the cover's own brightness.
+func _show_hold(info: Dictionary) -> void:
+	if hold_rect == null:
+		return
+	var field: bool = info.get("field", false) and int(info.get("menu_mode", -1)) < 0
+	var first := field and hold_left > 0
+	hold_left = maxi(0, hold_left - 1)
+	var on: bool = field and info.get("cover", false) and info.get("cover_screen", false) \
+		and not info.get("scene_drawn", true) and info.get("cover_taken", 0) == hold_taken
+	hold_rect.visible = first or on
+	if hold_rect.visible:
+		var level := 1.0 if first else clampf(float(info.get("cover_brightness", 128)) / 128.0, 0.0, 1.0)
+		hold_rect.modulate = Color(level, level, level)
+
+
 func _keep_screen(taken: int, image: Image) -> void:
 	var key := "screen:%d:" % taken
 	screens_kept.erase(key)
@@ -2728,8 +2965,7 @@ func _hotkey(key: Key) -> bool:
 			var error := _cheat("win")
 			_show_note(_t("Бой выигран (F4)") if error.is_empty() else _t("Победа (F4) сейчас недоступна: ") + _cheat_why(error))
 		KEY_F2:
-			lit = not lit
-			_apply_options()
+			_next_light()
 		KEY_F3:
 			_next_hd()
 		KEY_F5:
@@ -3273,7 +3509,7 @@ func _apply_options() -> void:
 	materials.clear()
 	var unlit: bool = core.info().get("unlit", false)
 	sun.visible = lit and not unlit
-	environment.ssao_enabled = lit and not unlit
+	environment.ssao_enabled = lit and not unlit and light_quality == 0
 	_show_title()
 	_refresh()
 
@@ -3323,6 +3559,8 @@ func _set_ui(lang: String, keep: bool) -> void:
 		_relabel(cheat_layer)
 		if cheat_open:
 			_fill_cheat_panel()
+	_label_miniature()
+	_label_dust()
 	_say_disc_wanted()
 	_show_title()
 	var error := OK
@@ -3358,11 +3596,399 @@ func _ui_text(control: Control, text: String) -> void:
 	control.set("text", _t(text))
 
 
+## The motes: a soft round dot, born mostly near the screen's middle, drifting slowly and fading in and out.
+func _build_dust(parent: Node, args: Dictionary) -> void:
+	if args.has("dust"):
+		dust_mode = clampi(int(args["dust"]), 0, 1)
+	elif not unattended:
+		var kept := ConfigFile.new()
+		if kept.load(SETTINGS_FILE) == OK:
+			dust_mode = clampi(int(kept.get_value("display", "dust_mode", dust_mode)), 0, 1)
+	var soft := Gradient.new()
+	soft.set_color(0, Color(1, 1, 1, 1))
+	soft.set_color(1, Color(1, 1, 1, 0))
+	var dot := GradientTexture2D.new()
+	dot.gradient = soft
+	dot.fill = GradientTexture2D.FILL_RADIAL
+	dot.fill_from = Vector2(0.5, 0.5)
+	dot.fill_to = Vector2(0.5, 0.0)
+	dot.width = 32
+	dot.height = 32
+	var life := Gradient.new()
+	life.set_color(0, Color(1.0, 0.93, 0.78, 0.0))
+	life.set_color(1, Color(1.0, 0.93, 0.78, 0.0))
+	life.add_point(0.25, Color(1.0, 0.93, 0.78, 0.75))
+	life.add_point(0.75, Color(1.0, 0.93, 0.78, 0.75))
+	var motes := MultiMesh.new()
+	motes.transform_format = MultiMesh.TRANSFORM_3D
+	motes.use_custom_data = true
+	var quad := QuadMesh.new()
+	quad.size = Vector2(2, 2)
+	motes.mesh = quad
+	motes.instance_count = DUST_COUNT
+	var random := RandomNumberGenerator.new()
+	random.seed = 1998
+	for mote in DUST_COUNT:
+		motes.set_instance_transform(mote, Transform3D.IDENTITY)
+		motes.set_instance_custom_data(mote, Color(random.randf(), random.randf(), random.randf(), random.randf()))
+	var shader := Shader.new()
+	shader.code = """shader_type spatial;
+render_mode unshaded, blend_mix, depth_draw_never, cull_disabled, fog_disabled, shadows_disabled;
+// In the world's units: the box's middle and size, the drift a second. In view units: a mote's radius, the nearest depth.
+uniform vec3 center;
+uniform vec3 box = vec3(1.0);
+uniform float drift = 0.0;
+uniform float radius = 0.01;
+uniform float near_depth = 0.1;
+uniform float amount = 1.0;
+uniform float on_top = 0.0;
+// How far the motes are carried up or down with the camera (cutscenes).
+uniform float lift = 0.0;
+// The opaque picture behind, read blurred: a mote takes its colour.
+uniform sampler2D behind_tex : hint_screen_texture, filter_linear_mipmap, repeat_disable;
+varying float fade;
+
+void vertex() {
+	vec4 seed = INSTANCE_CUSTOM;
+	float phase = seed.w * 6.283;
+	vec3 at = seed.xyz * box + vec3(1.0, -0.35, 0.3) * drift * TIME
+		+ vec3(sin(TIME * 0.4 + phase), cos(TIME * 0.3 + phase), sin(TIME * 0.33 + phase * 2.0)) * drift * 1.5;
+	at.y += lift;
+	vec3 rel = mod(at - center, box) - box * 0.5;
+	vec4 view = MODELVIEW_MATRIX * vec4(center + rel, 1.0);
+	vec3 edge = vec3(1.0) - smoothstep(vec3(0.6), vec3(1.0), abs(rel) / (box * 0.5));
+	fade = edge.x * edge.y * edge.z * smoothstep(near_depth, near_depth * 2.0, -view.z);
+	// Each mote brightens and dims in its own slow time.
+	fade *= 0.65 + 0.35 * sin(TIME * (0.35 + 0.5 * fract(seed.w * 13.0)) + phase * 3.0);
+	view.xy += VERTEX.xy * radius * (0.5 + fract(seed.w * 7.0));
+	POSITION = PROJECTION_MATRIX * view;
+	if (on_top > 0.5) {
+		POSITION.z = POSITION.w * 0.999;
+	}
+}
+
+void fragment() {
+	// None over the black void round the scenery: the mote fades out as what is behind it goes black.
+	vec3 around = textureLod(behind_tex, SCREEN_UV, 4.0).rgb;
+	float over_scene = smoothstep(0.0008, 0.006, max(around.r, max(around.g, around.b)));
+	// The colour behind, lifted so that the mote still shows.
+	ALBEDO = min(textureLod(behind_tex, SCREEN_UV, 3.0).rgb * 1.6 + vec3(0.3, 0.26, 0.2), vec3(1.0));
+	// Feathered from the middle out: no edge to see.
+	float soft = 1.0 - smoothstep(0.0, 1.0, length(UV * 2.0 - 1.0));
+	ALPHA = soft * soft * 0.65 * fade * amount * over_scene;
+}
+"""
+	dust_material = ShaderMaterial.new()
+	dust_material.shader = shader
+	dust_material.render_priority = 100
+	dust_node = MultiMeshInstance3D.new()
+	dust_node.multimesh = motes
+	dust_node.material_override = dust_material
+	dust_node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	# The shader places the motes: never culled by where the quads say they are.
+	dust_node.custom_aabb = AABB(Vector3.ONE * -100000.0, Vector3.ONE * 200000.0)
+	dust_node.visible = false
+	parent.add_child(dust_node)
+
+
+## The motes fading in, and out as control is lost and the camera moves.
+func _follow_dust(delta: float) -> void:
+	if dust_node == null:
+		return
+	if dust_mode == 0:
+		dust_node.visible = false
+		dust_amount = 0.0
+		return
+	dust_held = dust_held + delta if dust_controlled else 0.0
+	# A cut ends only once control has lasted a moment: a single frame of it in a scene brings nothing back.
+	dust_free_held = dust_free_held + delta if dust_free else 0.0
+	if dust_free_held >= DUST_CUT_RETURN:
+		dust_cut = false
+	var wanted: bool = dust_on_field and dust_controlled and dust_held >= MINI_DELAY and dust_half > 0.0 and not dust_cut
+	dust_amount = move_toward(dust_amount, 1.0 if wanted else 0.0, delta / (DUST_CUT_FADE if dust_cut else MINI_FADE))
+	dust_node.visible = dust_amount > 0.0
+	dust_material.set_shader_parameter("amount", dust_amount)
+
+
+## The motes set in the world of this frame: its view transform, the box where the camera looks, at the leader's distance
+## (leader_position is in whole units; the world's y points down).
+func _place_dust(info: Dictionary) -> void:
+	if dust_node == null or dust_mode == 0 or not dust_on_field:
+		return
+	var view := core.view_transform()
+	var scale_of := view.basis.x.length()
+	if scale_of <= 0.0:
+		return
+	var feet: Vector3 = Vector3(info.get("leader_position", Vector3i.ZERO))
+	var depth := -(view * feet).z
+	if not dust_in_battle:
+		# The distance the motes' height and place go by: the leader's under control, eased so that it never jumps; held as
+		# it was in a cutscene or once he is carried out of the picture (the camera of a lift pulls away from him).
+		var seen := view * feet
+		var tall := depth * float(info.get("scene_lines", 224)) * 0.5 / float(info.projection_distance)
+		var on_screen := depth > 0.0 and absf(seen.y) < tall and absf(seen.x) < tall * 2.2
+		if dust_depth <= 0.0:
+			dust_depth = maxf(depth, 0.0)
+		elif dust_free and on_screen:
+			dust_depth = lerpf(dust_depth, depth, 0.05)
+		if dust_depth > 0.0:
+			depth = dust_depth
+	if dust_in_battle:
+		# No leader here: the box stands where the camera looks at the arena's floor (the world's y = 0).
+		var back := view.affine_inverse()
+		var ahead := back.basis * Vector3(0.0, 0.0, -1.0)
+		depth = -back.origin.y / ahead.y if absf(ahead.y) > 0.000001 else -1.0
+		if depth <= 0.0:
+			depth = -(view * Vector3.ZERO).z
+		feet = back.origin + ahead * depth
+	if depth <= 0.0:
+		return
+	# Half the height the camera shows at the leader's depth: the box's size, set once a map (once more when control
+	# first comes, if a cutscene opened it) and then left alone, so that a zoom never makes the motes vanish and come back.
+	if dust_half <= 0.0 or (dust_free and not dust_half_sure and not dust_in_battle):
+		if not dust_controlled or (dust_in_battle and dust_held < 1.5):
+			return
+		if dust_free and not dust_in_battle:
+			# The leader's own distance now, not the one held through a cutscene.
+			var own := -(view * feet).z
+			if own > 0.0:
+				depth = own
+				dust_depth = own
+		dust_half = depth * float(info.get("scene_lines", 224)) * 0.5 / float(info.projection_distance)
+		dust_half_sure = dust_free
+		dust_amount = 0.0
+		print("xeno: dust map %d box half %.3f depth %.3f control %s" % [dust_map, dust_half, depth, dust_free])
+	_watch_dust_camera(view, depth, float(info.projection_distance))
+	var unit := dust_half / scale_of
+	var box := Vector3(5.0, 1.6, 5.0) * unit
+	dust_node.transform = view
+	dust_material.set_shader_parameter("box", box)
+	# The box goes where the camera looks, not with the leader: when something carries him off, the motes stay.
+	var middle: Vector3 = feet - Vector3(0.0, box.y * 0.4, 0.0) if dust_in_battle else view.affine_inverse() * Vector3(0.0, 0.0, -depth)
+	dust_material.set_shader_parameter("center", middle)
+	# Without control the motes keep their height in the picture: a lift is the camera rising past a still cabin, and motes
+	# fixed in the world would ride down with it. Under control they stay in the world: a zoom or a turn (L1 / R1 pull out
+	# and back in) changes the camera's height and must not carry them.
+	var looks := (view.affine_inverse() * Vector3(0.0, 0.0, -depth)).y
+	if not dust_free and not dust_in_battle and not is_nan(dust_looks):
+		dust_lift += looks - dust_looks
+	dust_looks = looks
+	dust_material.set_shader_parameter("lift", dust_lift)
+	dust_material.set_shader_parameter("drift", unit * 0.018)
+	dust_material.set_shader_parameter("radius", dust_half * 0.011)
+	dust_material.set_shader_parameter("near_depth", depth * 0.35)
+	# A battle's scene writes its drawing order as depth: the motes cannot go behind it, they are drawn over it.
+	dust_material.set_shader_parameter("on_top", 1.0 if dust_in_battle else 0.0)
+
+
+## Cuts the motes once the camera has moved without control (a pan, a turn or a zoom; a slight shake stays below).
+## Three points of the scene as framed when control was lost (the middle, one aside, one nearer) are followed on screen.
+func _watch_dust_camera(view: Transform3D, depth: float, distance: float) -> void:
+	if dust_free or dust_in_battle:
+		dust_anchored = false
+		return
+	if not dust_anchored:
+		dust_anchored = true
+		dust_anchor = view
+		dust_anchor_distance = distance
+		return
+	var half := dust_half
+	var back := dust_anchor.affine_inverse()
+	for at: Vector3 in [Vector3(0.0, 0.0, -depth), Vector3(half, 0.0, -depth), Vector3(0.0, 0.0, half * 0.5 - depth)]:
+		var now: Vector3 = view * (back * at)
+		if now.z >= 0.0:
+			dust_cut = true
+			return
+		var before := Vector2(at.x, at.y) * dust_anchor_distance / -at.z
+		var after := Vector2(now.x, now.y) * distance / -now.z
+		if before.distance_to(after) > DUST_CUT_SHIFT * half * dust_anchor_distance / depth:
+			dust_cut = true
+			return
+
+
+## The dust turned on or off.
+func _toggle_dust() -> void:
+	dust_mode = (dust_mode + 1) % DUST_MODE_NAMES.size()
+	dust_held = 0.0
+	var settings := ConfigFile.new()
+	settings.load(SETTINGS_FILE)
+	settings.set_value("display", "dust_mode", dust_mode)
+	var error := settings.save(SETTINGS_FILE)
+	_label_dust()
+	_show_note(_t("Пыль: ") + _t(DUST_MODE_NAMES[dust_mode]) + ("" if error == OK else _t(" (не запомнено: ошибка %d)") % error))
+
+
+func _label_dust() -> void:
+	for button in dust_buttons:
+		button.text = _t("Пыль: ") + _t(DUST_MODE_NAMES[dust_mode])
+	if touch_dust != null:
+		touch_dust.text = "Dust: " + DUST_MODE_TOUCH[dust_mode]
+
+
+## The miniature effect's screen copy and rectangle, over the 3D picture and the screen wave, under the 2D layer.
+func _build_miniature(parent: CanvasLayer, args: Dictionary) -> void:
+	if args.has("miniature"):
+		mini_level = clampi(int(args["miniature"]), 0, MINI_NAMES.size() - 1)
+	elif not unattended:
+		var kept := ConfigFile.new()
+		if kept.load(SETTINGS_FILE) == OK:
+			mini_level = clampi(int(kept.get_value("display", "miniature", mini_level)), 0, MINI_NAMES.size() - 1)
+	var copy := BackBufferCopy.new()
+	copy.copy_mode = BackBufferCopy.COPY_MODE_VIEWPORT
+	var rect := ColorRect.new()
+	rect.set_anchors_preset(Control.PRESET_FULL_RECT)
+	rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	mini_material = ShaderMaterial.new()
+	mini_material.shader = _miniature_shader()
+	rect.material = mini_material
+	mini_nodes = [copy, rect]
+	for node in mini_nodes:
+		node.visible = false
+		parent.add_child(node)
+
+
+## A sharp middle band; above and below it the blur grows to the screen's edge. 32 samples on a golden-angle spiral,
+## only where the blur is: the middle of the screen is passed through.
+func _miniature_shader() -> Shader:
+	var shader := Shader.new()
+	shader.code = """shader_type canvas_item;
+render_mode unshaded, blend_disabled;
+uniform sampler2D screen : hint_screen_texture, filter_linear;
+uniform float radius = 0.01;
+// Where the blur starts and where it is whole, from the middle (0) to the top or bottom edge (1).
+uniform float band_start = 0.3;
+uniform float band_full = 0.95;
+void fragment() {
+	float edge = abs(SCREEN_UV.y - 0.5) * 2.0;
+	float r = radius * smoothstep(band_start, band_full, edge);
+	vec3 sum = texture(screen, SCREEN_UV).rgb;
+	if (r > 0.0002) {
+		vec2 step_uv = vec2(SCREEN_PIXEL_SIZE.x / SCREEN_PIXEL_SIZE.y, 1.0) * r;
+		for (int i = 1; i < 32; i++) {
+			float a = float(i) * 2.39996;
+			float d = sqrt(float(i) / 31.0);
+			sum += texture(screen, SCREEN_UV + vec2(cos(a), sin(a)) * d * step_uv).rgb;
+		}
+		sum /= 32.0;
+	}
+	COLOR = vec4(sum, 1.0);
+}
+"""
+	return shader
+
+
+## The blur fading in after MINI_DELAY of control, out as soon as it is lost.
+func _fade_miniature(delta: float) -> void:
+	if mini_material == null:
+		return
+	mini_held = mini_held + delta if mini_wanted and mini_level > 0 else 0.0
+	var target := 1.0 if mini_held >= MINI_DELAY else 0.0
+	mini_amount = move_toward(mini_amount, target, delta / MINI_FADE) if mini_level > 0 else 0.0
+	for node in mini_nodes:
+		node.visible = mini_amount > 0.0
+	if dark_layer != null:
+		(dark_layer.get_child(0) as BackBufferCopy).visible = dark_level > 0 and mini_amount > 0.0
+	mini_material.set_shader_parameter("radius", MINI_RADII[mini_level] * mini_amount)
+
+
+## The next level, kept for the next start.
+func _next_miniature() -> void:
+	mini_level = (mini_level + 1) % MINI_NAMES.size()
+	var settings := ConfigFile.new()
+	settings.load(SETTINGS_FILE)
+	settings.set_value("display", "miniature", mini_level)
+	var error := settings.save(SETTINGS_FILE)
+	_label_miniature()
+	_show_note(_t("Эффект миниатюры: ") + _t(MINI_NAMES[mini_level]) + ("" if error == OK else _t(" (не запомнено: ошибка %d)") % error))
+
+
+func _label_miniature() -> void:
+	for button in mini_buttons:
+		button.text = _t("Эффект миниатюры: ") + _t(MINI_NAMES[mini_level])
+	if touch_miniature != null:
+		touch_miniature.text = "Miniature blur: " + ["off", "light", "strong"][mini_level]
+
+
+## The level from args.txt or as kept from the last start.
+func _build_render_scale(args: Dictionary) -> void:
+	if args.has("render"):
+		render_level = clampi(int(args["render"]), 0, RENDER_SCALES.size() - 1)
+	elif not unattended:
+		var kept := ConfigFile.new()
+		if kept.load(SETTINGS_FILE) == OK:
+			render_level = clampi(int(kept.get_value("display", "render", render_level)), 0, RENDER_SCALES.size() - 1)
+	_apply_render_scale()
+
+
+func _apply_render_scale() -> void:
+	var view := get_viewport()
+	view.scaling_3d_mode = Viewport.SCALING_3D_MODE_FSR if RENDER_FSR[render_level] else Viewport.SCALING_3D_MODE_BILINEAR
+	view.scaling_3d_scale = RENDER_SCALES[render_level]
+	if touch_render != null:
+		touch_render.text = "3D resolution: " + RENDER_NAMES[render_level]
+
+
+## The next level, kept for the next start. The note also says whether the video chip reads the pack's BC7 itself
+## (without it the engine unpacks every picture to four times its size).
+func _next_render_scale() -> void:
+	render_level = (render_level + 1) % RENDER_SCALES.size()
+	_apply_render_scale()
+	var settings := ConfigFile.new()
+	settings.load(SETTINGS_FILE)
+	settings.set_value("display", "render", render_level)
+	settings.save(SETTINGS_FILE)
+	var bc7 := "yes" if RenderingServer.has_os_feature("bptc") else "no"
+	_show_note("3D: %s - %s - BC7: %s" % [RENDER_NAMES[render_level], DisplayServer.window_get_size(), bc7])
+
+
+func _build_light(args: Dictionary) -> void:
+	if args.has("lightq"):
+		light_quality = clampi(int(args["lightq"]), 0, 1)
+	elif not unattended:
+		var kept := ConfigFile.new()
+		if kept.load(SETTINGS_FILE) == OK:
+			# 2, the former "lite shadows", reads as no SSAO.
+			light_quality = clampi(int(kept.get_value("display", "light_quality", light_quality)), 0, 1)
+	_apply_light_quality()
+
+
+func _light_name() -> String:
+	return "Light: " + ("Off" if not lit else "no SSAO" if light_quality == 1 else "On")
+
+
+func _apply_light_quality() -> void:
+	if environment != null:
+		environment.ssao_enabled = lit and light_quality == 0
+	if touch_light != null:
+		touch_light.text = _light_name()
+
+
+## Off -> no SSAO -> On -> Off, kept for the next start.
+func _next_light() -> void:
+	if not lit:
+		lit = true
+		light_quality = 1
+	elif light_quality == 1:
+		light_quality = 0
+	else:
+		lit = false
+	_apply_options()
+	_apply_light_quality()
+	var settings := ConfigFile.new()
+	settings.load(SETTINGS_FILE)
+	settings.set_value("display", "light", lit)
+	settings.set_value("display", "light_quality", light_quality)
+	settings.save(SETTINGS_FILE)
+	_show_note(_light_name())
+
+
+## The menu's "Pack cache" (for measuring; on at each start).
 ## F7's level onto its layer (off: the layer hidden, no screen copy made).
 func _apply_dark() -> void:
 	if dark_layer == null:
 		return
-	var rect: ColorRect = dark_layer.get_child(0)
+	var rect: ColorRect = dark_layer.get_child(1)
+	(dark_layer.get_child(0) as BackBufferCopy).visible = dark_level > 0
 	rect.visible = dark_level > 0
 	(rect.material as ShaderMaterial).set_shader_parameter("strength", DARK_STRENGTHS[dark_level])
 	_show_title()
@@ -3615,6 +4241,7 @@ func _held() -> int:
 		pad_muted = false
 	var from_stick := 0
 	var stick := Vector2.ZERO
+	var full_now := false
 	var pads: Array = Input.get_connected_joypads() if pads_read and not pad_muted else []
 	for device in pads:
 		var known := _standard_pad(device)
@@ -3635,10 +4262,16 @@ func _held() -> int:
 		if directions != 0 and from_stick == 0:
 			stick = axes
 		from_stick |= directions
+		full_now = full_now or axes.length() >= (STICK_RUN_OUT if pad_stick_full else STICK_RUN_IN)
+	pad_stick_full = full_now
 	analog_now = analog_move and bridge_view and not pads.is_empty()
 	if analog_now:
 		# As a DualShock in analog mode reports it: 0 left (top) .. 0x80 centre .. 0xFF right (bottom).
 		stick_now = [clampi(floori(128.0 + stick.x * 128.0), 0, 255), clampi(floori(128.0 + stick.y * 128.0), 0, 255), from_stick & ~held]
+	# A stick all the way out runs. Only on a field under control: elsewhere Circle means something else.
+	var touch_full: bool = touch_pad != null and touch_pad.stick_full()
+	if can_run and (full_now or touch_full):
+		held |= 1 << PAD.circle
 	return held | from_stick
 
 
@@ -4495,6 +5128,20 @@ func _build_cheat_panel() -> void:
 		language.add_theme_stylebox_override(state, face)
 	language.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	cheat_ui.language = language
+	var miniature := _cheat_button(head, "Эффект миниатюры: ", _next_miniature)
+	miniature.add_theme_font_size_override("font_size", 16)
+	for state in ["normal", "hover", "pressed", "disabled", "focus"]:
+		miniature.add_theme_stylebox_override(state, language.get_theme_stylebox(state))
+	miniature.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	mini_buttons.append(miniature)
+	_label_miniature()
+	var dust := _cheat_button(head, "Пыль: ", _toggle_dust)
+	dust.add_theme_font_size_override("font_size", 16)
+	for state in ["normal", "hover", "pressed", "disabled", "focus"]:
+		dust.add_theme_stylebox_override(state, language.get_theme_stylebox(state))
+	dust.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	dust_buttons.append(dust)
+	_label_dust()
 	box.add_child(_cheat_label("Всё, что изменено здесь, попадает в сохранения, сделанные после (File в меню игры, F5).", Color(0.75, 0.85, 1.0), 1140))
 	var tabs := TabContainer.new()
 	tabs.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -5116,9 +5763,9 @@ func _next_turbo() -> void:
 	_show_note("Turbo x%d" % turbo_always)
 
 
-## The height of a touch menu entry: 66, less where twelve of them would run off the screen.
+## The height of a touch menu entry: 66, less where seventeen of them would run off the screen.
 func _touch_row() -> float:
-	return clampf((get_viewport().get_visible_rect().size.y - 96.0) / 12.0 - 4.0, 44.0, 66.0)
+	return clampf((get_viewport().get_visible_rect().size.y - 96.0) / 17.0 - 4.0, 32.0, 66.0)
 
 
 ## A small button in the top right corner; tapped, a column of the shell's keys (the phone's touch screen has no F keys).
@@ -5152,7 +5799,7 @@ func _build_touch_menu() -> void:
 		["Panel (cheats, settings)", KEY_F1], ["Quick save", KEY_F5], ["Load newest save", KEY_F9],
 		["HD pack", KEY_F3], ["Light", KEY_F2], ["Dark places", KEY_F7], ["Battle flashes", KEY_F8],
 		["Turbo x1 / x2 / x4", KEY_NONE], ["Win the battle", KEY_F4], ["Frame report (F6)", KEY_F6]]
-	# The twelve entries (these, the touch controls and the FPS counter) lower where the screen is short.
+	# The entries (these, the miniature effect, the dust, the touch controls and the FPS counter) lower where the screen is short.
 	var row := _touch_row()
 	for entry in entries:
 		var button := Button.new()
@@ -5161,13 +5808,44 @@ func _build_touch_menu() -> void:
 		button.custom_minimum_size = Vector2(340, row)
 		button.add_theme_font_size_override("font_size", 28)
 		var key: Key = entry[1]
+		if key == KEY_F2:
+			touch_light = button
 		button.pressed.connect(func():
-			touch_menu.visible = false
+			# The settings leave the menu open, to be tried one after another; the rest close it.
+			if key not in [KEY_NONE, KEY_F2, KEY_F3, KEY_F7, KEY_F8]:
+				touch_menu.visible = false
 			if key == KEY_NONE:
 				_next_turbo()
 			else:
 				_hotkey(key))
 		touch_menu.add_child(button)
+	# The miniature effect (off / light / strong); the menu stays open, so that the level can be read.
+	var render := Button.new()
+	render.focus_mode = Control.FOCUS_NONE
+	render.custom_minimum_size = Vector2(340, row)
+	render.add_theme_font_size_override("font_size", 28)
+	render.pressed.connect(_next_render_scale)
+	touch_menu.add_child(render)
+	touch_render = render
+	_apply_render_scale()
+	_apply_light_quality()
+	var miniature := Button.new()
+	miniature.focus_mode = Control.FOCUS_NONE
+	miniature.custom_minimum_size = Vector2(340, row)
+	miniature.add_theme_font_size_override("font_size", 28)
+	miniature.pressed.connect(_next_miniature)
+	touch_miniature = miniature
+	_label_miniature()
+	var dust := Button.new()
+	dust.focus_mode = Control.FOCUS_NONE
+	dust.custom_minimum_size = Vector2(340, row)
+	dust.add_theme_font_size_override("font_size", 28)
+	dust.pressed.connect(_toggle_dust)
+	touch_menu.add_child(dust)
+	touch_dust = dust
+	_label_dust()
+	touch_menu.add_child(miniature)
+	_label_miniature()
 	if touch_pad != null:
 		var mode_button := Button.new()
 		mode_button.text = "Touch controls: " + touch_pad.mode_label()
@@ -5213,13 +5891,15 @@ func _build_fps_counter(args: Dictionary) -> void:
 	# the ≡ button's row, ending just left of it
 	fps_label.anchor_left = 1.0
 	fps_label.anchor_right = 1.0
-	fps_label.offset_left = -280.0
+	fps_label.offset_left = -900.0
 	fps_label.offset_right = -96.0
 	fps_label.offset_top = 12.0
 	fps_label.offset_bottom = 76.0
+	# A line too long for the box grows leftwards, never off the screen.
+	fps_label.grow_horizontal = Control.GROW_DIRECTION_BEGIN
 	fps_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	fps_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	fps_label.add_theme_font_size_override("font_size", 30)
+	fps_label.add_theme_font_size_override("font_size", 24)
 	fps_label.add_theme_color_override("font_color", Color(0.6, 1.0, 0.6))
 	fps_label.add_theme_color_override("font_outline_color", Color(0, 0, 0))
 	fps_label.add_theme_constant_override("outline_size", 6)
@@ -5229,7 +5909,29 @@ func _build_fps_counter(args: Dictionary) -> void:
 	var timer := Timer.new()
 	timer.wait_time = 0.5
 	timer.autostart = true
-	timer.timeout.connect(func(): fps_label.text = "%d FPS" % int(Engine.get_frames_per_second()))
+	# Under the count, average ms a frame: the game itself, building its picture, texture uploads, then the renderer on
+	# the processor and on the video chip; worst: the longest of those frames' processing.
+	timer.timeout.connect(func():
+		var view := get_viewport().get_viewport_rid()
+		RenderingServer.viewport_set_measure_render_time(view, fps_label.visible)
+		var frames := maxi(perf_frames, 1) * 1000.0
+		fps_label.text = "%d FPS | CPU %.0f | GPU %.0f" % [
+			int(Engine.get_frames_per_second()), (perf_game + perf_picture + perf_textures) / frames,
+			RenderingServer.viewport_get_measured_render_time_gpu(view)]
+		perf_lay_ways.fill(0)
+		perf_lay_changed = 0
+		perf_stages.fill(0)
+		perf_send = 0
+		perf_world = 0
+		perf_build = 0
+		perf_mesh = 0
+		perf_flat = 0
+		perf_info = 0
+		perf_game = 0
+		perf_picture = 0
+		perf_textures = 0
+		perf_worst = 0
+		perf_frames = 0)
 	touch_layer.add_child(timer)
 	var button := Button.new()
 	button.text = "FPS counter: " + ("On" if fps_label.visible else "Off")
