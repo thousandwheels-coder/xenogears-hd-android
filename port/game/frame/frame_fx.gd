@@ -39,6 +39,10 @@ void fragment() {
 
 ## The strength of "light" as a part of "strong".
 const LIGHT := 0.5
+## A battle: the depths its blur starts at and spreads over (main.gd far_blur gives the far scenery a depth beyond them;
+## the rest of the battle keeps one under 1). Its strength is main.gd BATTLE_BLUR.
+const FAR_FROM := 1.2
+const FAR_OVER := 10.0
 ## Seconds the focus takes to follow the leader, about.
 const FOLLOW := 0.35
 
@@ -118,7 +122,7 @@ func _process(delta: float) -> void:
 	var game: Camera3D = host.get("camera")
 	if game == null:
 		return
-	_set_lens(delta, host.get("frame_depth"), (eyes[0].view as SubViewport).scaling_3d_scale)
+	_set_lens(delta, host.get("frame_depth"), host.get("frame_lens_far"), (eyes[0].view as SubViewport).scaling_3d_scale)
 	var cameras: Array = [game, stereo.camera_r]
 	for i in eyes.size():
 		var eye := eyes[i]
@@ -137,18 +141,24 @@ func _process(delta: float) -> void:
 		(eye.node as MeshInstance2D).mesh = mesh
 
 
-## The lens: focused at the leader's distance (the arena floor's in a battle), eased so that it never jumps.
-func _set_lens(delta: float, depth: float, render_scale: float) -> void:
+## The lens: focused at the distance main.gd gives (the leader's), eased so that it never jumps.
+func _set_lens(delta: float, depth: float, far_only: bool, render_scale: float) -> void:
 	if depth > 0.0:
 		focus = depth if focus <= 0.0 else lerpf(focus, depth, 1.0 - exp(-delta / FOLLOW))
 	var strength: float = [0.0, LIGHT, 1.0][blur_level] * blur_fade
+	if far_only:
+		strength = stereo.host.get("frame_battle_blur")
 	var on := strength > 0.001 and focus > 0.0
-	lens.dof_blur_near_enabled = on
+	lens.dof_blur_near_enabled = on and not far_only
 	lens.dof_blur_far_enabled = on
 	if not on:
 		return
 	# The engine counts the blur in pixels of the 3D picture: scaled so that it looks the same at every "3D resolution".
 	lens.dof_blur_amount = dof_amount * strength * render_scale
+	if far_only:
+		lens.dof_blur_far_distance = FAR_FROM
+		lens.dof_blur_far_transition = FAR_OVER
+		return
 	lens.dof_blur_far_distance = focus * (1.0 + dof_range)
 	lens.dof_blur_far_transition = focus * 0.6
 	lens.dof_blur_near_distance = focus * (1.0 - dof_range)

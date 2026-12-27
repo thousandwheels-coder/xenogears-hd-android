@@ -253,6 +253,18 @@ var wave_mesh := ArrayMesh.new()
 var wave_seen := false
 ## Steam Frame: the leader's distance from the camera (the arena floor's in a battle), where the relief focuses.
 var frame_depth := 0.0
+## Steam Frame: whether this picture can have the lens blur (its depth buffer holds real distances).
+var frame_lens_ok := false
+## Steam Frame: a battle's lens blur, on the far scenery only (far_blur: the distances between which the battle's shader
+## brings its drawing order's depth back far, so that the lens sees it there; FAR_OFF: nowhere).
+var frame_lens_far := false
+const FAR_OFF := Vector2(1.0e8, 2.0e8)
+## Its strength (times dof_amount), and between which distances it grows (times frame_depth). Fixed, apart from the
+## miniature effect's setting.
+const BATTLE_BLUR := 0.6
+const BATTLE_FROM := Vector2(0.7, 2.7)
+## The strength for this frame (0: not a battle), read by frame_fx.gd.
+var frame_battle_blur := 0.0
 ## Per run: the node drawing it, and a second over it for a subtracting run (its texels that do not blend).
 var flat_nodes: Array = []
 var flat_warm: Array = []
@@ -946,6 +958,8 @@ var title_shown := ""
 
 
 func _ready() -> void:
+	# Before any battle shader is compiled (_shader).
+	RenderingServer.global_shader_parameter_add(&"far_blur", RenderingServer.GLOBAL_VAR_TYPE_VEC2, FAR_OFF)
 	for variable in ["XENO_GROUND", "XENO_WHOLE_FRAMES"]:
 		# XENO_GROUND may give several folders separated by ';' (the bridge reads each).
 		for root in OS.get_environment(variable).replace("\\", "/").split(";", false):
@@ -2564,6 +2578,11 @@ func _refresh() -> void:
 	var controlled: bool = playable and info.get("player_controlled", false)
 	var scene: bool = int(info.get("gears_drawn", 0)) == 0
 	mini_wanted = controlled or fighting or (playable and scene and info.get("field", false))
+	# Steam Frame: no lens blur where the depth buffer holds no distances: a battle writes its drawing order there, and
+	# the title (field map 490) is a flat backdrop. Nor under a menu of the game.
+	frame_lens_ok = not info.get("battle", false) and int(info.get("menu_mode", -1)) < 0 \
+		and not (info.get("field", false) and int(info.get("map", -1)) == 490)
+	frame_lens_far = fighting and int(info.get("menu_mode", -1)) < 0
 	# Dust: where the blur shows.
 	# The dust follows the blur's choice for cutscenes; a map is judged, and its box sized for good, under real control.
 	dust_controlled = mini_wanted
@@ -3928,8 +3947,14 @@ func _fade_miniature(delta: float) -> void:
 	mini_material.set_shader_parameter("radius", MINI_RADII[mini_level] * mini_amount)
 	# Steam Frame: a lens blur by depth instead (frame_fx.gd).
 	if frame_pad != null:
-		frame_pad.xr_scene.fx.blur_level = mini_level
+		frame_pad.xr_scene.fx.blur_level = mini_level if frame_lens_ok else 0
 		frame_pad.xr_scene.fx.blur_fade = mini_amount
+		# A battle's: here and not as a game frame is built, so that a change in the menu shows at once.
+		frame_battle_blur = BATTLE_BLUR if frame_lens_far else 0.0
+		var far := FAR_OFF
+		if frame_battle_blur > 0.0 and frame_depth > 0.0:
+			far = BATTLE_FROM * frame_depth
+		RenderingServer.global_shader_parameter_set(&"far_blur", far)
 
 
 ## The next level, kept for the next start.
@@ -4819,7 +4844,10 @@ func _shader(layer: String, source: String, blend: int) -> Shader:
 		modes += (", " + mode) if mode != "" else ""
 		vertex += """
 	POSITION = PROJECTION_MATRIX * (MODELVIEW_MATRIX * vec4(VERTEX, 1.0));
-	POSITION.z = clut.w * POSITION.w;"""
+	// The depth is the order, near the eye for the lens: beyond far_blur.x it goes back little by little, to 16 times as
+	// far at far_blur.y (the order kept among what is as far), so that the lens blur grows over the far scenery only.
+	float away = -(MODELVIEW_MATRIX * vec4(VERTEX, 1.0)).z;
+	POSITION.z = clut.w / (1.0 + 15.0 * smoothstep(far_blur.x, far_blur.y, away)) * POSITION.w;"""
 	else:
 		if sprite_shadow_fix:
 			# The sun's shadow pass (an orthographic projection; the camera's is a perspective one): a sprite's piece (its
@@ -5049,6 +5077,8 @@ void fragment() {
 	%s
 }
 """ % [modes, PICTURE_KINDS + PAGE_INSET, vertex, body]
+	if layer == "battle":
+		code = code.replace("shader_type spatial;", "shader_type spatial;\nglobal uniform vec2 far_blur;")
 	var shader := Shader.new()
 	shader.code = code
 	shaders[key] = shader
@@ -5993,7 +6023,7 @@ func _build_fps_counter(args: Dictionary) -> void:
 			int(Engine.get_frames_per_second()), (perf_game + perf_picture + perf_textures) / frames,
 			RenderingServer.viewport_get_measured_render_time_gpu(view) + _other_gpu_ms(fps_label.visible)]
 		if frame_pad != null:
-			fps_label.text += " | " + frame_pad.xr_scene.hz_label()
+			fps_label.text += " | %s | focus %.1f" % [frame_pad.xr_scene.hz_label(), frame_depth]
 		perf_lay_ways.fill(0)
 		perf_lay_changed = 0
 		perf_stages.fill(0)
