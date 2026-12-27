@@ -4,19 +4,45 @@ extends Node3D
 ## starts here (run/main_scene.frame in project.godot).
 ##
 ## XenogearsHD/args.txt:  screen_width=<metres, 2.4>   screen_distance=<metres, 2.2>   hz=<headset refresh, 90>
+##                        screen_res=<height in pixels of the virtual screen's picture, 1080>
+##                        stereo=0..3 and stereo_focus=: the relief (frame_stereo.gd)
+##                        screen_copy=1|0: the headset is given a copy of the finished picture (1), or the game's own
+##                        viewport (0; the 2D over the 3D glitched that way on the Frame)
 
 const ARGS_FILE := "/storage/emulated/0/XenogearsHD/args.txt"
-const PICTURE := Vector2i(1920, 1080)
+## The second pass (screen_copy, and F7 on the Frame): the finished picture drawn once more, with the curve of main.gd's _dark_shader, read as an ordinary
+## texture. Reading the screen from a shader (main.gd's own way) gave a black picture on the headset.
+const DARK_SHADER := """shader_type canvas_item;
+render_mode unshaded, blend_disabled;
+uniform float strength = 0.0;
+void fragment() {
+	vec3 c = texture(TEXTURE, UV).rgb;
+	float y = max(c.r, max(c.g, c.b));
+	float lifted = y + strength * y * pow(1.0 - y, 8.0);
+	COLOR = vec4(y > 0.0 ? c * (lifted / y) : c, 1.0);
+}
+"""
 
 var screen_width := 2.4
 var screen_distance := 2.2
 var wanted_hz := 90.0
+var picture := Vector2i(1920, 1080)
+var screen_copy := true
 
 var xr: XRInterface
 var origin: XROrigin3D
 var head: XRCamera3D
 var screen: OpenXRCompositionLayerQuad
 var view: SubViewport
+var out: SubViewport
+var dark_material: ShaderMaterial
+var screen_r: OpenXRCompositionLayerQuad
+var view_r: SubViewport
+var out_r: SubViewport
+var stereo: Node
+var dark_strength := 0.0
+var args_stereo := -1
+var args_focus := 0.85
 var pad: Node
 var recenter_wanted := true
 var recenter_wait := 30
@@ -39,18 +65,33 @@ func _ready() -> void:
 	world_environment.environment = around
 	add_child(world_environment)
 
-	view = SubViewport.new()
-	view.size = PICTURE
+	var shader := Shader.new()
+	shader.code = DARK_SHADER
+	dark_material = ShaderMaterial.new()
+	dark_material.shader = shader
+
+	# The left eye's picture (both eyes' with the relief off), and the right eye's.
+	view = _game_viewport()
 	view.own_world_3d = true
 	view.gui_embed_subwindows = true
-	view.render_target_update_mode = SubViewport.UPDATE_ALWAYS
-	add_child(view)
+	out = _copy_of(view)
+	view_r = _game_viewport()
+	out_r = _copy_of(view_r)
 
-	screen = OpenXRCompositionLayerQuad.new()
-	screen.quad_size = Vector2(screen_width, screen_width * PICTURE.y / PICTURE.x)
-	screen.position = Vector3(0.0, 1.3, -screen_distance)
-	origin.add_child(screen)
-	screen.layer_viewport = view
+	screen = _quad(view, 1)
+	screen_r = _quad(view_r, 2)
+	screen_r.eye_visibility = OpenXRCompositionLayer.EYE_VISIBILITY_RIGHT
+
+	stereo = load("res://frame/frame_stereo.gd").new()
+	stereo.view = view
+	stereo.view_r = view_r
+	stereo.screen_width = screen_width
+	stereo.focus_part = args_focus
+	stereo.read_level(args_stereo)
+	stereo.camera_r = Camera3D.new()
+	view_r.add_child(stereo.camera_r)
+	add_child(stereo)
+	_apply_screens()
 
 	# The pad before the game: it has read the controllers when the game asks for them, in the same frame.
 	pad = load("res://frame/frame_pad.gd").new()
@@ -58,6 +99,7 @@ func _ready() -> void:
 	pad.right = right
 	pad.screen = screen
 	pad.view = view
+	pad.xr_scene = self
 	add_child(pad)
 
 	_start_xr()
@@ -66,8 +108,77 @@ func _ready() -> void:
 	pad.host = game
 	pad.bits = game.PAD
 	game.set("frame_pad", pad)
+	stereo.host = game
+	stereo.watch()
 	view.add_child(game)
 	pad.build_dot()
+
+
+func _game_viewport() -> SubViewport:
+	var made := SubViewport.new()
+	made.size = picture
+	made.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	return made
+
+
+## The second pass of a picture (screen_copy, or F7 on). The picture's viewport is its child, so that it is drawn first.
+func _copy_of(source: SubViewport) -> SubViewport:
+	var made := SubViewport.new()
+	made.size = picture
+	made.disable_3d = true
+	made.render_target_update_mode = SubViewport.UPDATE_DISABLED
+	add_child(made)
+	made.add_child(source)
+	var rect := TextureRect.new()
+	rect.texture = source.get_texture()
+	rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	rect.size = Vector2(picture)
+	rect.material = dark_material
+	made.add_child(rect)
+	return made
+
+
+func _quad(source: SubViewport, order: int) -> OpenXRCompositionLayerQuad:
+	var made := OpenXRCompositionLayerQuad.new()
+	made.quad_size = Vector2(screen_width, screen_width * picture.y / picture.x)
+	made.position = Vector3(0.0, 1.3, -screen_distance)
+	made.sort_order = order
+	origin.add_child(made)
+	made.layer_viewport = source
+	return made
+
+
+## F7's strength, 0 = off.
+func set_dark(strength: float) -> void:
+	dark_strength = strength
+	dark_material.set_shader_parameter("strength", strength)
+	_apply_screens()
+
+
+## The menu's "3D relief".
+func next_stereo() -> String:
+	stereo.next_level()
+	_apply_screens()
+	return stereo.label()
+
+
+## Which viewport each eye's layer shows, and which are drawn.
+func _apply_screens() -> void:
+	var relief: bool = stereo.level > 0
+	screen.eye_visibility = OpenXRCompositionLayer.EYE_VISIBILITY_LEFT if relief else OpenXRCompositionLayer.EYE_VISIBILITY_BOTH
+	screen_r.visible = relief
+	_show_on(screen, view, out, true)
+	_show_on(screen_r, view_r, out_r, relief)
+
+
+func _show_on(layer: OpenXRCompositionLayerQuad, source: SubViewport, copy: SubViewport, drawn: bool) -> void:
+	var copied := screen_copy or dark_strength > 0.0
+	var shown: SubViewport = copy if copied else source
+	if layer.layer_viewport != shown:
+		layer.layer_viewport = shown
+	# The layer changes the update mode of the viewports it takes and leaves.
+	source.render_target_update_mode = SubViewport.UPDATE_ALWAYS if drawn else SubViewport.UPDATE_DISABLED
+	copy.render_target_update_mode = SubViewport.UPDATE_ALWAYS if drawn and copied else SubViewport.UPDATE_DISABLED
 
 
 func _controller(tracker: String) -> XRController3D:
@@ -89,6 +200,15 @@ func _read_args() -> void:
 					screen_width = clampf(float(pair[1]), 0.8, 8.0)
 				"screen_distance":
 					screen_distance = clampf(float(pair[1]), 0.8, 10.0)
+				"screen_res":
+					var height := clampi(int(pair[1]), 480, 1440)
+					picture = Vector2i(height * 16 / 9, height)
+				"stereo":
+					args_stereo = int(pair[1])
+				"stereo_focus":
+					args_focus = clampf(float(pair[1]), 0.4, 1.5)
+				"screen_copy":
+					screen_copy = pair[1] != "0"
 				"hz":
 					wanted_hz = clampf(float(pair[1]), 60.0, 144.0)
 
@@ -143,4 +263,5 @@ func _process(_delta: float) -> void:
 		forward = Vector3.FORWARD
 	forward = forward.normalized()
 	screen.transform = Transform3D(Basis(Vector3.UP, atan2(-forward.x, -forward.z)), head.position + forward * screen_distance)
+	screen_r.transform = screen.transform
 	print("frame: screen placed, head at %s" % head.position)

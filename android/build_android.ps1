@@ -150,6 +150,8 @@ if ($Frame) {
 		$GradleJdk = $Found.FullName
 	}
 	Write-Host "Java for Gradle : $GradleJdk"
+	# No Gradle daemon: it stays alive after the build and holds the console, and Godot waits for it ("[ DONE ] export").
+	$env:GRADLE_OPTS = "-Dorg.gradle.daemon=false -Dorg.gradle.project.kotlin.compiler.execution.strategy=in-process"
 	$env:JAVA_HOME = $GradleJdk
 	# Godot saved the first Java path it saw in its own settings and gives that one to Gradle: update it.
 	Get-ChildItem (Join-Path $GodotDir "editor_data") -Filter "editor_settings-4*.tres" -ErrorAction SilentlyContinue | ForEach-Object {

@@ -250,6 +250,9 @@ var flat_meshes: Array = []
 ## The field's screen wave (core.screen_wave): the 3D picture drawn again through the wave's grid, under the 2D layer.
 var wave_node: MeshInstance2D
 var wave_mesh := ArrayMesh.new()
+var wave_seen := false
+## Steam Frame: the leader's distance from the camera (the arena floor's in a battle), where the relief focuses.
+var frame_depth := 0.0
 ## Per run: the node drawing it, and a second over it for a subtracting run (its texels that do not blend).
 var flat_nodes: Array = []
 var flat_warm: Array = []
@@ -2583,6 +2586,8 @@ func _refresh() -> void:
 		dust_cut = false
 		dust_anchored = false
 	_place_dust(info)
+	if frame_pad != null:
+		_follow_depth(info)
 	perf_at = Time.get_ticks_usec()
 	var runs := core.fill_flat(flat_meshes)
 	if hd_sync and _load_pictures_now():
@@ -2624,7 +2629,12 @@ func _refresh() -> void:
 ## meets them (Weltall's Eased); the cells tile the window, so nothing is cleared first.
 func _show_wave(cells: PackedFloat32Array) -> void:
 	wave_mesh.clear_surfaces()
-	wave_node.visible = not cells.is_empty()
+	# Steam Frame: the wave and the miniature blur read the screen from their shaders, which most likely gives black
+	# there and hides the 3D picture: neither is drawn.
+	if frame_pad != null and not cells.is_empty() and not wave_seen:
+		wave_seen = true
+		print("frame: screen wave asked for (not drawn)")
+	wave_node.visible = frame_pad == null and not cells.is_empty()
 	if cells.is_empty():
 		return
 	var vertices := PackedVector2Array()
@@ -3715,6 +3725,29 @@ func _follow_dust(delta: float) -> void:
 
 ## The motes set in the world of this frame: its view transform, the box where the camera looks, at the leader's distance
 ## (leader_position is in whole units; the world's y points down).
+func _follow_depth(info: Dictionary) -> void:
+	var view := core.view_transform()
+	# A frame without a view (a movie, a map change) keeps the last distance.
+	if view.basis.x.length() <= 0.0:
+		return
+	var depth := -1.0
+	if info.get("battle", false):
+		var back := view.affine_inverse()
+		var ahead := back.basis * Vector3(0.0, 0.0, -1.0)
+		if absf(ahead.y) > 0.000001:
+			depth = -back.origin.y / ahead.y
+		if depth <= 0.0:
+			depth = -(view * Vector3.ZERO).z
+	else:
+		var seen: Vector3 = view * Vector3(info.get("leader_position", Vector3i.ZERO))
+		var tall := -seen.z * float(info.get("scene_lines", 224)) * 0.5 / float(info.projection_distance)
+		# Not while he is out of the picture (a cutscene's camera elsewhere).
+		if absf(seen.y) < tall and absf(seen.x) < tall * 2.2:
+			depth = -seen.z
+	if depth > 0.0:
+		frame_depth = depth
+
+
 func _place_dust(info: Dictionary) -> void:
 	if dust_node == null or dust_mode == 0 or not dust_on_field:
 		return
@@ -3888,9 +3921,9 @@ func _fade_miniature(delta: float) -> void:
 	var target := 1.0 if mini_held >= MINI_DELAY else 0.0
 	mini_amount = move_toward(mini_amount, target, delta / MINI_FADE) if mini_level > 0 else 0.0
 	for node in mini_nodes:
-		node.visible = mini_amount > 0.0
+		node.visible = frame_pad == null and mini_amount > 0.0
 	if dark_layer != null:
-		(dark_layer.get_child(0) as BackBufferCopy).visible = dark_level > 0 and mini_amount > 0.0
+		(dark_layer.get_child(0) as BackBufferCopy).visible = frame_pad == null and dark_level > 0 and mini_amount > 0.0
 	mini_material.set_shader_parameter("radius", MINI_RADII[mini_level] * mini_amount)
 
 
@@ -3991,8 +4024,12 @@ func _apply_dark() -> void:
 	if dark_layer == null:
 		return
 	var rect: ColorRect = dark_layer.get_child(1)
-	(dark_layer.get_child(0) as BackBufferCopy).visible = dark_level > 0
-	rect.visible = dark_level > 0
+	# Steam Frame: the curve is applied by frame_xr.gd to the finished picture, no shader reads the screen.
+	var here := frame_pad == null
+	(dark_layer.get_child(0) as BackBufferCopy).visible = here and dark_level > 0
+	rect.visible = here and dark_level > 0
+	if not here:
+		frame_pad.xr_scene.set_dark(DARK_STRENGTHS[dark_level])
 	(rect.material as ShaderMaterial).set_shader_parameter("strength", DARK_STRENGTHS[dark_level])
 	_show_title()
 
@@ -5857,6 +5894,14 @@ func _build_touch_menu() -> void:
 	_label_dust()
 	touch_menu.add_child(miniature)
 	_label_miniature()
+	if frame_pad != null:
+		var relief := Button.new()
+		relief.text = frame_pad.xr_scene.stereo.label()
+		relief.focus_mode = Control.FOCUS_NONE
+		relief.custom_minimum_size = Vector2(340, row)
+		relief.add_theme_font_size_override("font_size", 28)
+		relief.pressed.connect(func(): relief.text = frame_pad.xr_scene.next_stereo())
+		touch_menu.add_child(relief)
 	if touch_pad != null:
 		var mode_button := Button.new()
 		mode_button.text = "Touch controls: " + touch_pad.mode_label()
@@ -5895,6 +5940,15 @@ func _build_touch_pad(args: Dictionary) -> void:
 	pad_layer.add_child(touch_pad)
 
 
+## The relief's right eye on the video chip (Steam Frame), added to the counter's GPU figure.
+func _right_eye_ms(measure: bool) -> float:
+	if frame_pad == null or frame_pad.xr_scene.stereo.level == 0:
+		return 0.0
+	var rid: RID = frame_pad.xr_scene.view_r.get_viewport_rid()
+	RenderingServer.viewport_set_measure_render_time(rid, measure)
+	return RenderingServer.viewport_get_measured_render_time_gpu(rid)
+
+
 ## The counter, top right beside the ≡ button, and its entry at the end of the touch menu. Without fps= in args.txt the
 ## choice made in the menu (fps.txt beside args.txt) stands, else off.
 func _build_fps_counter(args: Dictionary) -> void:
@@ -5928,7 +5982,7 @@ func _build_fps_counter(args: Dictionary) -> void:
 		var frames := maxi(perf_frames, 1) * 1000.0
 		fps_label.text = "%d FPS | CPU %.0f | GPU %.0f" % [
 			int(Engine.get_frames_per_second()), (perf_game + perf_picture + perf_textures) / frames,
-			RenderingServer.viewport_get_measured_render_time_gpu(view)]
+			RenderingServer.viewport_get_measured_render_time_gpu(view) + _right_eye_ms(fps_label.visible)]
 		perf_lay_ways.fill(0)
 		perf_lay_changed = 0
 		perf_stages.fill(0)

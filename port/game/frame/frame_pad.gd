@@ -22,6 +22,7 @@ var right: XRController3D
 var screen: OpenXRCompositionLayerQuad
 var view: SubViewport
 var host: Node
+var xr_scene: Node
 var bits: Dictionary = {}
 
 var held := 0
