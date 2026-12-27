@@ -72,3 +72,6 @@ port/game/data/
 !port/game/icon_foreground.png
 !port/game/icon_background.png
 !port/data/frames_fix_2.zip
+
+# Steam Frame: Godot's Gradle project, installed by build_android.ps1 -Frame
+port/game/android/

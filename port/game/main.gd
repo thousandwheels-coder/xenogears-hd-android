@@ -337,6 +337,8 @@ var touch_layer: CanvasLayer
 var touch_menu: VBoxContainer
 ## The on-screen pad (touch_pad.gd): its buttons join the keyboard's and the gamepads' in _held().
 var touch_pad: Control
+## Steam Frame only (frame/frame_pad.gd, set by frame/frame_xr.gd): the headset's controllers as a pad.
+var frame_pad: Node
 ## The frames-per-second counter (touch menu, "FPS counter"; fps=1|0 in args.txt): off unless asked for.
 var fps_label: Label
 ## For the counter: microseconds spent since its last line in the game's frames, in building their picture and in texture
@@ -1335,7 +1337,8 @@ func _ready() -> void:
 	_load_controls()
 	_build_cheat_panel()
 	if ON_ANDROID or DisplayServer.is_touchscreen_available():
-		_build_touch_pad(args)
+		if frame_pad == null:
+			_build_touch_pad(args)
 		_build_touch_menu()
 		_build_fps_counter(args)
 	_warm_up()
@@ -4121,8 +4124,10 @@ func _feed_view(delta: float) -> void:
 				# Pushed up (negative in Godot) farther, as Weltall's "-Gamepad_RightY".
 				view_zoom += push * VIEW_ZOOM_PER_SECOND * delta * (-1.0 if invert_zoom else 1.0)
 	# The touch pad's camera stick, with the same dead zone and speeds.
-	if touch_pad != null:
-		var touch: Vector2 = touch_pad.view_push()
+	for source: Node in [touch_pad, frame_pad]:
+		if source == null:
+			continue
+		var touch: Vector2 = source.view_push()
 		for axis in 2:
 			var push := signf(touch[axis]) * clampf((absf(touch[axis]) - VIEW_STICK_DEAD_ZONE) / (1.0 - VIEW_STICK_DEAD_ZONE), 0.0, 1.0)
 			if axis == 0:
@@ -4237,12 +4242,15 @@ func _held() -> int:
 			held |= 1 << PAD[name]
 	if touch_pad != null:
 		held |= touch_pad.take()
+	if frame_pad != null:
+		held |= frame_pad.take()
 	if pad_muted and not _any_pad_button():
 		pad_muted = false
 	var from_stick := 0
 	var stick := Vector2.ZERO
 	var full_now := false
 	var pads: Array = Input.get_connected_joypads() if pads_read and not pad_muted else []
+	var sticks: Array[Vector2] = []
 	for device in pads:
 		var known := _standard_pad(device)
 		var table: Dictionary = pad_of if known else raw_pad_of
@@ -4253,7 +4261,10 @@ func _held() -> int:
 			for button in [JOY_BUTTON_LEFT_STICK, JOY_BUTTON_RIGHT_STICK]:
 				if Input.is_joy_button_pressed(device, button):
 					held |= 1 << PAD[JOY[button]]
-		var axes := Vector2(Input.get_joy_axis(device, JOY_AXIS_LEFT_X), Input.get_joy_axis(device, JOY_AXIS_LEFT_Y))
+		sticks.append(Vector2(Input.get_joy_axis(device, JOY_AXIS_LEFT_X), Input.get_joy_axis(device, JOY_AXIS_LEFT_Y)))
+	if frame_pad != null:
+		sticks.append(frame_pad.stick())
+	for axes: Vector2 in sticks:
 		var directions := 0
 		if axes.x < -stick_dead_zone: directions |= 1 << PAD.left
 		if axes.x > stick_dead_zone: directions |= 1 << PAD.right
@@ -4264,7 +4275,7 @@ func _held() -> int:
 		from_stick |= directions
 		full_now = full_now or axes.length() >= (STICK_RUN_OUT if pad_stick_full else STICK_RUN_IN)
 	pad_stick_full = full_now
-	analog_now = analog_move and bridge_view and not pads.is_empty()
+	analog_now = analog_move and bridge_view and not sticks.is_empty()
 	if analog_now:
 		# As a DualShock in analog mode reports it: 0 left (top) .. 0x80 centre .. 0xFF right (bottom).
 		stick_now = [clampi(floori(128.0 + stick.x * 128.0), 0, 255), clampi(floori(128.0 + stick.y * 128.0), 0, 255), from_stick & ~held]

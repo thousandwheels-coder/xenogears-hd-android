@@ -9,7 +9,9 @@
 param(
 	[string]$Sdk = "$env:LOCALAPPDATA\Android\Sdk",
 	[string]$Jdk = "C:\Program Files\Android\Android Studio\jbr",
-	[string]$Keystore = ""
+	[string]$Keystore = "",
+	# Steam Frame: the OpenXR version (virtual screen + controllers), XenogearsHD-frame.apk. Built with Gradle.
+	[switch]$Frame
 )
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
@@ -123,15 +125,36 @@ $env:GODOT_ANDROID_KEYSTORE_RELEASE_PATH = $Keystore
 $env:GODOT_ANDROID_KEYSTORE_RELEASE_USER = "xeno"
 $env:GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD = $KeystorePass
 $Game = Join-Path $Port "game"
+$Preset = "Android"
 $Out = Join-Path $Here "XenogearsHD.apk"
+if ($Frame) {
+	$Preset = "SteamFrame"
+	$Out = Join-Path $Here "XenogearsHD-frame.apk"
+	# Godot's Gradle project, unpacked from the export templates as the editor's "Install Android Build Template" does.
+	$Android = Join-Path $Game "android"
+	$Stamp = Join-Path $Android ".build_version"
+	if (-not (Test-Path $Stamp) -or (Get-Content $Stamp -TotalCount 1) -ne "$GodotVersion.stable") {
+		if (Test-Path $Android) { Remove-Item $Android -Recurse -Force }
+		New-Item -ItemType Directory -Force "$Android\build" | Out-Null
+		Expand-Archive (Join-Path $Templates "android_source.zip") "$Android\build" -Force
+		New-Item -ItemType File -Force "$Android\build\.gdignore" | Out-Null
+		Set-Content $Stamp "$GodotVersion.stable" -Encoding ascii
+	}
+	$Gradle = Join-Path $Android "build\build.gradle"
+	$Hook = 'apply from: "../../frame/launcher.gradle"'
+	if (-not (Select-String -Path $Gradle -SimpleMatch $Hook -Quiet)) { Add-Content $Gradle "`n$Hook" -Encoding ascii }
+	Write-Host "Gradle build: the first one downloads about 1 GB and takes several minutes." -ForegroundColor Yellow
+}
+if (Test-Path $Out) { Remove-Item $Out -Force }
 Write-Host "('XenoCore not declared' / 'xeno_bridge.dll' errors during the import and the export are expected:" -ForegroundColor Yellow
 Write-Host " the Windows bridge is not built here, only the Android one matters.)" -ForegroundColor Yellow
 # The headless import may crash AFTER it has finished (the author's note in docs/BUILD.md): its exit code is ignored.
 & $Godot --headless --path $Game --import
-Run $Godot @("--headless", "--path", $Game, "--export-release", "Android", $Out)
+Run $Godot @("--headless", "--path", $Game, "--export-release", $Preset, $Out)
 if (-not (Test-Path $Out)) { Fail "No APK produced: look at the messages above" }
 
 Write-Host ""
 Write-Host "APK ready: $Out" -ForegroundColor Green
-Write-Host "Copy it to the phone and install it (see README_ANDROID.md for the XenogearsHD folder)."
+if ($Frame) { Write-Host "Send it to the headset with the SteamOS Devkit Client (no lepton-show-flatscreen file beside it)." }
+else { Write-Host "Copy it to the phone and install it (see README_ANDROID.md for the XenogearsHD folder)." }
 Read-Host "Press Enter to close"

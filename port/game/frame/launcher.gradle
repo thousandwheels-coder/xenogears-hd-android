@@ -1,0 +1,26 @@
+// Steam Frame (Lepton): the launcher entry has to sit on the real activity, not on Godot's "activity-alias".
+// Godot writes src/<debug|release>/AndroidManifest.xml at each export; it is rewritten here just before Gradle merges it.
+def launcherOnActivity = { File manifest ->
+    if (!manifest.exists()) return
+    String text = manifest.getText("UTF-8")
+    text = text.replaceAll(/(?s)\s*<activity-alias\b.*?<\/activity-alias>/, "")
+    if (manifest.parentFile.name != "main" && !text.contains("android.intent.category.LAUNCHER")) {
+        text = text.replace('tools:replace="android:screenOrientation,',
+                'android:exported="true" tools:replace="android:exported,android:screenOrientation,')
+        String filter = '''    <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>'''
+        text = text.replaceFirst('</activity>', filter)
+    }
+    manifest.setText(text, "UTF-8")
+}
+
+tasks.configureEach { task ->
+    if (task.name ==~ /process.*MainManifest/) {
+        task.doFirst {
+            ["main", "debug", "release"].each { launcherOnActivity(file("src/${it}/AndroidManifest.xml")) }
+        }
+    }
+}
