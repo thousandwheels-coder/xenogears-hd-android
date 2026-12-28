@@ -4,6 +4,7 @@ config_version=5
 [application]
 
 config/name="Xeno Port"
+config/name.frame="XenogearsHD"
 run/main_scene="res://main.tscn"
 ; Steam Frame (the "SteamFrame" export preset, feature "frame"): the headset scene around the game.
 run/main_scene.frame="res://frame/frame.tscn"

@@ -3354,8 +3354,9 @@ namespace Xeno
 			{
 				return Found->second;
 			}
-			// Kept from an earlier frame while nothing was uploaded over the page or its CLUT: the same uploads give the same
-			// pictures. Looked up again every PageStateAge frames all the same (a picture may have been learned meanwhile).
+			// Kept from an earlier frame while nothing was uploaded over the page or its CLUT and no picture was learned
+			// (PicturesLearned, taken before the lookups: one of them may learn what an earlier one lacked): the same uploads
+			// then give the same pictures. Looked up again every PageStateAge frames all the same.
 			// Not for a frame report, which notes each lookup, nor for the port's own rows.
 			const FTexturePage Page = TextureViewPage(View);
 			const FClutPosition Clut = TextureViewClut(View);
@@ -3377,10 +3378,11 @@ namespace Xeno
 				Now.Lineage = Vram.Lineage();
 				Now.Texels = Vram.RevisionOver(Texels);
 				Now.Palette = Vram.RevisionOver(Palette);
+				Now.Learned = PicturesLearned;
 				Now.Frame = FramesAfter;
 				const auto Kept = PageStatesKept.find(View);
 				if (Kept != PageStatesKept.end() && Kept->second.Lineage == Now.Lineage && Kept->second.Texels == Now.Texels
-					&& Kept->second.Palette == Now.Palette && Now.Frame >= Kept->second.Frame && Now.Frame - Kept->second.Frame < PageStateAge)
+					&& Kept->second.Palette == Now.Palette && Kept->second.Learned == Now.Learned && Now.Frame >= Kept->second.Frame && Now.Frame - Kept->second.Frame < PageStateAge)
 				{
 					return PageStates.emplace(View, Kept->second.State).first->second;
 				}
@@ -3406,7 +3408,7 @@ namespace Xeno
 		std::unordered_map<uint32, uint32> PageStates;
 		struct FPageStateKept
 		{
-			uint32 Lineage = 0, Texels = 0, Palette = 0, State = 0;
+			uint32 Lineage = 0, Texels = 0, Palette = 0, Learned = 0, State = 0;
 			long long Frame = 0;
 		};
 		static constexpr long long PageStateAge = 60;
@@ -3420,6 +3422,8 @@ namespace Xeno
 		 * their own names, so a state is known once a state agreeing with it has been seen with its picture.
 		 */
 		mutable std::unordered_map<uint64, uint64> SamePalettePictures;
+		/** How many pictures SamePalettePictures has taken since the start: PageState keeps nothing across a new one. */
+		mutable uint32 PicturesLearned = 0;
 		/** The CLUT indices the texels of an upload's parts under a page use, by upload and texture view (for the scene in VRAM). */
 		mutable std::unordered_map<uint64, std::array<uint64, 4>> UsedIndices;
 
@@ -3578,7 +3582,8 @@ namespace Xeno
 				{
 					if (const uint64 Same = UsedColoursKey(Vram, View, Part))
 					{
-						SamePalettePictures.emplace(Same, PackKey(Part.Upload, Palette));
+						// A picture learned: a page state kept from before it may be another now (PageState).
+						PicturesLearned += SamePalettePictures.emplace(Same, PackKey(Part.Upload, Palette)).second ? 1u : 0u;
 					}
 					By = Palette == Part.Palette ? EFoundBy::Own : EFoundBy::Reduced;
 					return PackKey(Part.Upload, Palette);
@@ -10590,6 +10595,7 @@ namespace Xeno
 	void FSession::ForgetSamePalettes()
 	{
 		Impl->SamePalettePictures.clear();
+		Impl->PageStatesKept.clear();
 	}
 
 	std::string FSession::TakeSpriteMisses()
@@ -15712,6 +15718,7 @@ namespace Xeno
 	void FSession::SetPaletteHold(bool bOn)
 	{
 		Impl->bPaletteHold = bOn;
+		Impl->PageStatesKept.clear();
 	}
 
 	bool FSession::PaletteHold() const
