@@ -7,6 +7,8 @@ extends Node3D
 ##                        screen_res=<height in pixels of the virtual screen's picture, 1080>
 ##                        stereo=0..3 and stereo_focus=: the relief (frame_stereo.gd)
 ##                        dof_amount= dof_range= wave_test=1: the lens blur and the screen wave (frame_fx.gd)
+##                        screen_mesh=1|0: the screen is a mesh in the headset's scene (1) or OpenXR quad layers (0)
+##                        eye_res=<size of the headset's own picture with the mesh screen, 0.8..1.6, 1.3>
 ##                        screen_copy=1|0: the headset is given a copy of the finished picture (1), or the game's own
 ##                        viewport (0; the 2D over the 3D glitched that way on the Frame)
 
@@ -24,6 +26,35 @@ void fragment() {
 }
 """
 
+## The virtual screen as a flat mesh in the headset's own scene, in place of the OpenXR quad layers (test against the
+## square flashes seen on the Frame). Each eye samples its own picture.
+const MESH_SHADER := """shader_type spatial;
+render_mode unshaded, cull_disabled, fog_disabled;
+uniform sampler2D left_eye : source_color, filter_linear, repeat_disable;
+uniform sampler2D right_eye : source_color, filter_linear, repeat_disable;
+uniform bool relief = false;
+// The viewport's picture has no mipmaps and is finer than the eye's: four taps spread over the pixel smooth it.
+vec3 smoothed(sampler2D picture, vec2 uv) {
+	vec2 x = dFdx(uv);
+	vec2 y = dFdy(uv);
+	return 0.25 * (textureLod(picture, uv + 0.125 * x + 0.375 * y, 0.0).rgb + textureLod(picture, uv - 0.125 * x - 0.375 * y, 0.0).rgb
+			+ textureLod(picture, uv + 0.375 * x - 0.125 * y, 0.0).rgb + textureLod(picture, uv - 0.375 * x + 0.125 * y, 0.0).rgb);
+}
+
+void fragment() {
+	if (relief && VIEW_INDEX == VIEW_RIGHT) {
+		ALBEDO = smoothed(right_eye, UV);
+	} else {
+		ALBEDO = smoothed(left_eye, UV);
+	}
+}
+"""
+
+var screen_mesh := true
+var mesh_screen: MeshInstance3D
+var mesh_material: ShaderMaterial
+## The headset's picture, around the mesh screen, as a multiple of the size it recommends (args.txt eye_res=).
+var eye_res := 1.3
 var screen_width := 2.4
 var screen_distance := 2.2
 var wanted_hz := 90.0
@@ -86,6 +117,8 @@ func _ready() -> void:
 	screen = _quad(view, 1)
 	screen_r = _quad(view_r, 2)
 	screen_r.eye_visibility = OpenXRCompositionLayer.EYE_VISIBILITY_RIGHT
+	if screen_mesh:
+		_build_mesh_screen()
 
 	stereo = load("res://frame/frame_stereo.gd").new()
 	stereo.view = view
@@ -159,8 +192,25 @@ func _quad(source: SubViewport, order: int) -> OpenXRCompositionLayerQuad:
 	made.position = Vector3(0.0, 1.3, -screen_distance)
 	made.sort_order = order
 	origin.add_child(made)
-	made.layer_viewport = source
+	if not screen_mesh:
+		made.layer_viewport = source
 	return made
+
+
+func _build_mesh_screen() -> void:
+	var shader := Shader.new()
+	shader.code = MESH_SHADER
+	mesh_material = ShaderMaterial.new()
+	mesh_material.shader = shader
+	var quad := QuadMesh.new()
+	quad.size = screen.quad_size
+	mesh_screen = MeshInstance3D.new()
+	mesh_screen.mesh = quad
+	mesh_screen.material_override = mesh_material
+	mesh_screen.transform = screen.transform
+	origin.add_child(mesh_screen)
+	# The quad layers stay for the pointer's ray, but are not shown.
+	screen.visible = false
 
 
 ## For the FPS counter: the rate the headset runs at, and those it offers.
@@ -168,7 +218,8 @@ func hz_label() -> String:
 	if xr == null:
 		return "- Hz"
 	var offered: Array = xr.get_available_display_refresh_rates()
-	return "%.0f Hz of %s" % [xr.display_refresh_rate, offered.map(func(rate): return int(round(rate)))]
+	var eye: Vector2 = xr.get_render_target_size()
+	return "%.0f Hz of %s | oeil %.0fx%.0f" % [xr.display_refresh_rate, offered.map(func(rate): return int(round(rate))), eye.x, eye.y]
 
 
 ## F7's strength, 0 = off.
@@ -189,7 +240,9 @@ func next_stereo() -> String:
 func _apply_screens() -> void:
 	var relief: bool = stereo.level > 0
 	screen.eye_visibility = OpenXRCompositionLayer.EYE_VISIBILITY_LEFT if relief else OpenXRCompositionLayer.EYE_VISIBILITY_BOTH
-	screen_r.visible = relief
+	screen_r.visible = relief and not screen_mesh
+	if screen_mesh:
+		mesh_material.set_shader_parameter("relief", relief)
 	_show_on(screen, view, out, true)
 	_show_on(screen_r, view_r, out_r, relief)
 
@@ -197,7 +250,9 @@ func _apply_screens() -> void:
 func _show_on(layer: OpenXRCompositionLayerQuad, source: SubViewport, copy: SubViewport, drawn: bool) -> void:
 	var copied := screen_copy or dark_strength > 0.0
 	var shown: SubViewport = copy if copied else source
-	if layer.layer_viewport != shown:
+	if screen_mesh:
+		mesh_material.set_shader_parameter("left_eye" if layer == screen else "right_eye", shown.get_texture())
+	elif layer.layer_viewport != shown:
 		layer.layer_viewport = shown
 	# The layer changes the update mode of the viewports it takes and leaves.
 	source.render_target_update_mode = SubViewport.UPDATE_ALWAYS if drawn else SubViewport.UPDATE_DISABLED
@@ -236,6 +291,10 @@ func _read_args() -> void:
 					dof_range = clampf(float(pair[1]), 0.02, 0.6)
 				"wave_test":
 					wave_test = pair[1] == "1"
+				"eye_res":
+					eye_res = clampf(float(pair[1]), 0.8, 1.6)
+				"screen_mesh":
+					screen_mesh = pair[1] != "0"
 				"screen_copy":
 					screen_copy = pair[1] != "0"
 				"hz":
@@ -254,6 +313,8 @@ func _start_xr() -> void:
 		add_child(flat)
 		return
 	DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
+	if screen_mesh:
+		xr.set("render_target_size_multiplier", eye_res)
 	get_viewport().use_xr = true
 	xr.session_focussed.connect(_on_focus)
 	xr.pose_recentered.connect(func() -> void: recenter_wanted = true)
@@ -293,4 +354,6 @@ func _process(_delta: float) -> void:
 	forward = forward.normalized()
 	screen.transform = Transform3D(Basis(Vector3.UP, atan2(-forward.x, -forward.z)), head.position + forward * screen_distance)
 	screen_r.transform = screen.transform
+	if mesh_screen != null:
+		mesh_screen.transform = screen.transform
 	print("frame: screen placed, head at %s" % head.position)
