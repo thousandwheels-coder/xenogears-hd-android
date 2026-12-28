@@ -5799,6 +5799,17 @@ func _android_args(args: Dictionary) -> bool:
 		for word in line.get_slice("#", 0).strip_edges().split(" ", false):
 			var pair := word.split("=", true, 1)
 			args[pair[0]] = pair[1] if pair.size() > 1 else "1"
+	if OS.has_feature("frame"):
+		# Steam Frame: a lighter sun shadow, to get closer to 90 fps with two eyes. A line in args.txt overrides each.
+		defaults.merge({"shadow_splits": "1", "shadow_size": "2048", "shadow_distance": "12"})
+		# Light without SSAO, no brightening of dark places and the 3D at 50% FSR (RENDER_SCALES 4) at first: set here and
+		# not as args, so that the choice made later in the menu is kept.
+		light_quality = 1
+		dark_level = 0
+		render_level = 4
+		# The effects on: the lens blur at strong, the dust.
+		mini_level = 2
+		dust_mode = 1
 	for key in defaults:
 		if not args.has(key):
 			args[key] = defaults[key]

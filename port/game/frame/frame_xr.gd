@@ -4,7 +4,7 @@ extends Node3D
 ## starts here (run/main_scene.frame in project.godot).
 ##
 ## XenogearsHD/args.txt:  screen_width=<metres, 2.4>   screen_distance=<metres, 2.2>   hz=<headset refresh, 90>
-##                        screen_res=<height in pixels of the virtual screen's picture, 1080>
+##                        screen_res=<height in pixels of the virtual screen's picture, 900>
 ##                        stereo=0..3 and stereo_focus=: the relief (frame_stereo.gd)
 ##                        dof_amount= dof_range= wave_test=1: the lens blur and the screen wave (frame_fx.gd)
 ##                        screen_mesh=1|0: the screen is a mesh in the headset's scene (1) or OpenXR quad layers (0)
@@ -58,7 +58,7 @@ var eye_res := 1.3
 var screen_width := 2.4
 var screen_distance := 2.2
 var wanted_hz := 90.0
-var picture := Vector2i(1920, 1080)
+var picture := Vector2i(1600, 900)
 var screen_copy := true
 
 var xr: XRInterface
@@ -82,6 +82,17 @@ var args_focus := 0.85
 var pad: Node
 var recenter_wanted := true
 var recenter_wait := 30
+## Startup order. The headset's runtime has crashed the game while it was still starting VR (at random, never with
+## OpenXR off): the game, whose load blocks for some seconds, is added only once the headset has given it the focus,
+## and the controllers are read PAD_DELAY after that. Until then only the empty action set "idle" is synced (Godot
+## reports an error each frame with no active set at all).
+const FOCUS_TIMEOUT := 15.0
+const SETTLE := 1.0
+const PAD_DELAY := 2.0
+var focused := false
+var loaded := false
+var pads_on := false
+var pad_wait := 0.0
 
 
 func _ready() -> void:
@@ -152,6 +163,9 @@ func _ready() -> void:
 
 	_start_xr()
 
+	if xr != null and xr.is_initialized():
+		await _wait_for_headset()
+
 	var game: Node = load("res://main.tscn").instantiate()
 	pad.host = game
 	pad.bits = game.PAD
@@ -160,6 +174,31 @@ func _ready() -> void:
 	stereo.watch()
 	view.add_child(game)
 	pad.build_dot()
+	loaded = true
+
+
+## "Loading" on the screen until the headset has given the game the focus (or FOCUS_TIMEOUT has passed), then SETTLE more.
+func _wait_for_headset() -> void:
+	# One on each eye's picture.
+	var notes: Array[Label] = []
+	for target in [view, view_r]:
+		var note := Label.new()
+		note.text = "Loading..."
+		note.add_theme_font_size_override("font_size", 48)
+		note.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		note.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		note.size = Vector2(picture)
+		target.add_child(note)
+		notes.append(note)
+	var until := Time.get_ticks_msec() + int(FOCUS_TIMEOUT * 1000.0)
+	while not focused and Time.get_ticks_msec() < until:
+		await get_tree().process_frame
+	until = Time.get_ticks_msec() + int(SETTLE * 1000.0)
+	while Time.get_ticks_msec() < until:
+		await get_tree().process_frame
+	print("frame: loading the game, focus %s" % focused)
+	for note in notes:
+		note.queue_free()
 
 
 func _game_viewport() -> SubViewport:
@@ -313,6 +352,8 @@ func _start_xr() -> void:
 		add_child(flat)
 		return
 	DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
+	xr.set_action_set_active("xeno", false)
+	xr.session_visible.connect(_on_focus_lost)
 	if screen_mesh:
 		xr.set("render_target_size_multiplier", eye_res)
 	get_viewport().use_xr = true
@@ -329,12 +370,28 @@ func _on_focus() -> void:
 			best = rate
 	if best > 0.0:
 		xr.display_refresh_rate = best
+	focused = true
+	pad_wait = 0.0
 	recenter_wanted = true
 	recenter_wait = 30
 	print("frame: focussed, refresh rates %s, asked %s" % [rates, best])
 
 
-func _process(_delta: float) -> void:
+## The headset's menu is over the game.
+func _on_focus_lost() -> void:
+	focused = false
+	pads_on = false
+	xr.set_action_set_active("xeno", false)
+
+
+func _process(delta: float) -> void:
+	if loaded and focused and not pads_on:
+		# A frame that blocked (the load) does not count for more than a tenth of a second.
+		pad_wait += minf(delta, 0.1)
+		if pad_wait >= PAD_DELAY:
+			pads_on = true
+			xr.set_action_set_active("xeno", true)
+			print("frame: controllers on")
 	if pad.take_recenter():
 		recenter_wanted = true
 		recenter_wait = 0

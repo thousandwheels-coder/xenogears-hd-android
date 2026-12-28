@@ -6,7 +6,7 @@ extends Node
 ## The frustums are slid back so that both eyes agree at the focus distance: what is there stands on the screen, what is
 ## farther goes behind it, what is nearer comes out. The focus is a little in front of the leader (the game's frame_depth).
 ##
-## XenogearsHD/args.txt:  stereo=0..3 (off, light, medium, strong; else the menu's last choice, medium at first)
+## XenogearsHD/args.txt:  stereo=0..3 (off, light, medium, strong; else the menu's last choice, strong at first)
 ##                        stereo_focus=<focus distance as a part of the leader's, 0.85>
 
 const NAMES := ["off", "light", "medium", "strong"]
@@ -18,7 +18,7 @@ const LEVEL_FILE := "/storage/emulated/0/XenogearsHD/stereo.txt"
 ## Seconds the focus takes to follow the leader, about.
 const FOLLOW := 0.35
 
-var level := 2
+var level := 3
 var focus_part := 0.85
 var screen_width := 2.4
 var host: Node

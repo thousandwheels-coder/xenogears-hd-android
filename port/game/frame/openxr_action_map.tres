@@ -100,6 +100,10 @@ localized_name = "Aim Pose"
 action_type = 3
 toplevel_paths = PackedStringArray("/user/hand/left", "/user/hand/right")
 
+[sub_resource type="OpenXRActionSet" id="OpenXRActionSet_idle"]
+resource_name = "idle"
+localized_name = "Idle"
+
 [sub_resource type="OpenXRActionSet" id="OpenXRActionSet_up6fc"]
 resource_name = "xeno"
 localized_name = "Xenogears"
@@ -274,5 +278,5 @@ interaction_profile_path = "/interaction_profiles/oculus/touch_controller"
 bindings = [SubResource("OpenXRIPBinding_fw8rp"), SubResource("OpenXRIPBinding_76jjy"), SubResource("OpenXRIPBinding_xud4c"), SubResource("OpenXRIPBinding_208ig"), SubResource("OpenXRIPBinding_wcap2"), SubResource("OpenXRIPBinding_v2qp1"), SubResource("OpenXRIPBinding_bgjph"), SubResource("OpenXRIPBinding_oawa2"), SubResource("OpenXRIPBinding_0licr"), SubResource("OpenXRIPBinding_67xqe"), SubResource("OpenXRIPBinding_rd08h"), SubResource("OpenXRIPBinding_17max"), SubResource("OpenXRIPBinding_2ji75"), SubResource("OpenXRIPBinding_poncy"), SubResource("OpenXRIPBinding_3wekh"), SubResource("OpenXRIPBinding_i14qc"), SubResource("OpenXRIPBinding_bd441"), SubResource("OpenXRIPBinding_lk8wd")]
 
 [resource]
-action_sets = [SubResource("OpenXRActionSet_up6fc")]
+action_sets = [SubResource("OpenXRActionSet_up6fc"), SubResource("OpenXRActionSet_idle")]
 interaction_profiles = [SubResource("OpenXRInteractionProfile_ilq1y"), SubResource("OpenXRInteractionProfile_hcxna")]

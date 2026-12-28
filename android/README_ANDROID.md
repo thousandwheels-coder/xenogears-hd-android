@@ -4,6 +4,8 @@
 
 A port of the xenogears-hd mod to Android phones. The engine (Weltall + the bridge) is built for ARM64 with the NDK, and the Godot project is exported as an APK. It has been played on a real phone, with the HD pack read in place from one zip, the on-screen touch controls, and the field's compass moved to the edge of a wide screen.
 
+**Steam Frame:** this file is about phones. The headset version has its own page, [README_STEAMFRAME.md](README_STEAMFRAME.md).
+
 Based on xenogears-hd **2.0**: the redrawn characters, the controls of your choice, the camera, the one-archive HD pack and the movie subtitles all come from the PC mod.
 
 What is new compared with the PC mod:
