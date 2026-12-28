@@ -149,6 +149,9 @@ const VIEW_ZOOM_PER_SECOND := 1.0
 const VIEW_STICK_DEAD_ZONE := 0.2
 ## How much larger the F1 panel is drawn on a touch screen.
 const PANEL_TOUCH_SCALE := 1.45
+## Steam Frame: the panel's size against a phone's, and the part of the screen it may fill at most.
+const PANEL_FRAME_PART := 0.65
+const PANEL_FRAME_MARGIN := 0.92
 const VIEW_LEVEL_DEFAULT := 5
 # render_mode and alpha per blend mode (xeno_session.h EBlend): opaque, B/2+F/2, B+F, B-F, B+F/4.
 const BLENDS := [
@@ -372,6 +375,30 @@ var perf_worst_game := 0
 var perf_worst_picture := 0
 ## Where that longest build's time went, for the counter.
 var perf_worst_detail := ""
+## The scenery's own thread (set_world_thread): used, and the longest hand-over.
+var perf_world_thread := false
+var perf_worst_hand := 0
+## The scenery built beside the rendered frames (async_world=2). A game frame's scenery takes longer to build than a
+## rendered frame of the headset lasts: it is started right after the game's frame, the session standing still
+## meanwhile, and shown with all that goes with it (the 2D layer, VRAM, the camera, the focus) once it is built.
+## Only on the plain field and where it is worth it (_can_defer); elsewhere all is done at once, as before.
+var world_async := false
+var world_pending := false
+## The build under way is the second, with the pack's pictures the first asked for.
+var world_again := false
+## Rendered frames since the build began, and how many are left between the two so that the pace is even: 1, or 2 where
+## the builds take longer than one.
+var world_waited := 0
+var world_lag := 1
+var world_early := 0
+## Whether the picture takes long enough to be worth it, and for how many frames it has not.
+var world_heavy := false
+var world_light := 0
+const WORLD_HEAVY_USEC := 7000
+const WORLD_LIGHT_USEC := 5000
+const WORLD_STEADY := 30
+## Pictures uploaded while the world was being built: the bridge is told once it is.
+var world_ready_later: Array[String] = []
 var perf_frames := 0
 ## Parts of the picture's time: the scenery built and handed to the engine, the 2D layer, the game's state read.
 var perf_world := 0
@@ -987,6 +1014,12 @@ func _ready() -> void:
 	# Android: no command line; the folder XenogearsHD in the phone's storage plays the part of the mod folder (_android_args).
 	if ON_ANDROID and not _android_args(args):
 		return
+	# The scenery's thread. async_world=0: none, built on the main thread; 1: its own thread, waited for; 2: its own
+	# thread, shown a rendered frame or two later (_start_world). Steam Frame only for now.
+	if core.has_method("start_world"):
+		var async_world := int(args.get("async_world", "2" if frame_pad != null else "0"))
+		core.set_world_thread(async_world > 0)
+		world_async = async_world >= 2
 	unattended = args.has("script") or args.has("script_file") or args.has("shot") or args.has("quit_after") or args.has("story_shots")
 	# Every relative location on the command line is under one root: root=<folder>, by default the xeno_port folder (the
 	# development tree); the mod folder's batch gives its own (games, pack, saves, states, alias_index, movies under it).
@@ -1598,6 +1631,8 @@ func _process(delta: float) -> void:
 			get_tree().quit()
 			return
 	if cheat_open:
+		if world_pending:
+			_finish_world(true)
 		# The cheat panel is open: the game stands (no frames, no sound made, the clock lets no time through: the playback
 		# is paused and goes on from where it stood when the panel closes); only the pictures go on loading.
 		_sync_movie(true)
@@ -1612,6 +1647,22 @@ func _process(delta: float) -> void:
 	# Real time brings vertical blanks as Weltall's game screen counts them (FTickClock: after a stall at most 4 at once,
 	# the rest dropped); a frame runs once it has its vertical blanks (GameLoopScreen.cpp, FGameLoopScreen::Update).
 	vblanks_due += core.vblanks_due(delta)
+	var before := _perf_parts()
+	var perf_shown := Time.get_ticks_usec()
+	if world_pending:
+		world_waited += 1
+		var built: bool = core.world_built()
+		if world_waited == 1:
+			world_early = world_early + 1 if built else 0
+			if world_early >= WORLD_STEADY:
+				world_lag = 1
+		if not built and world_waited >= world_lag:
+			world_lag = 2
+		# A game frame is due: the picture before it is shown first, waited for if need be.
+		var due: bool = vblanks_due >= core.vblanks_per_frame()
+		if due or (built and world_waited >= world_lag):
+			_finish_world(due)
+			_perf_picture(perf_shown, before)
 	_feed_view(delta)
 	var pace := core.game_pace()
 	var runs := core.program_runs()
@@ -1629,20 +1680,17 @@ func _process(delta: float) -> void:
 			break
 	var perf_stepped := Time.get_ticks_usec()
 	perf_game += perf_stepped - perf_from
-	var before := [perf_world, perf_build, perf_mesh, perf_send, perf_flat, perf_info, hd_sync_loaded]
 	if stepped:
-		_refresh()
-		var took := Time.get_ticks_usec() - perf_stepped
-		if took > perf_worst_picture:
-			# The rest: the pack's pictures loaded on this frame, the world built again with them, the materials.
-			perf_worst_detail = "decor %.0f (calcul %.0f, maillage %.0f, envoi %.0f) 2D %.0f info %.0f reste %.0f | HD chargees %d" % [
-				(perf_world - before[0]) / 1000.0, (perf_build - before[1]) / 1000.0, (perf_mesh - before[2]) / 1000.0,
-				(perf_send - before[3]) / 1000.0, (perf_flat - before[4]) / 1000.0, (perf_info - before[5]) / 1000.0,
-				(took - (perf_world - before[0]) - (perf_flat - before[4]) - (perf_info - before[5])) / 1000.0,
-				hd_sync_loaded - before[6]]
-	perf_picture += Time.get_ticks_usec() - perf_stepped
+		before = _perf_parts()
+		if is_processing() and _can_defer():
+			_start_world()
+		else:
+			_refresh()
+			if Time.get_ticks_usec() - perf_stepped > WORLD_HEAVY_USEC:
+				world_heavy = true
+				world_light = 0
+		_perf_picture(perf_stepped, before)
 	perf_worst_game = maxi(perf_worst_game, perf_stepped - perf_from)
-	perf_worst_picture = maxi(perf_worst_picture, Time.get_ticks_usec() - perf_stepped)
 	_feed_sound()
 	last_build_usec = Time.get_ticks_usec() - now
 	# Pictures loaded meanwhile go up to the GPU within the frame's budget; the next build draws them.
@@ -2186,9 +2234,11 @@ func _only_failed_waiting() -> bool:
 ## frame's budget lasts (at least one), and the bridge is told they are ready. A page built for a scene before the current
 ## one is dropped.
 func _pump_textures(budget_usec: int, frame_started: int = -1) -> void:
-	for key in core.wanted_textures():
-		_start_picture(key)
-	_pump_prefetch()
+	# While the scenery is being built nothing is asked of the bridge; the pictures already loading go on up.
+	if not world_pending:
+		for key in core.wanted_textures():
+			_start_picture(key)
+		_pump_prefetch()
 	last_upload_usec = 0
 	if loading.is_empty():
 		return
@@ -2221,7 +2271,10 @@ func _pump_textures(budget_usec: int, frame_started: int = -1) -> void:
 			continue
 		if not _keep_picture(key, image):
 			continue
-		core.mark_texture_ready(key)
+		if world_pending:
+			world_ready_later.append(key)
+		else:
+			core.mark_texture_ready(key)
 		_note_ready(key)
 		# Loaded ahead of need: counted as this scene's, so it is dropped like the others if it is never drawn.
 		if ahead:
@@ -2498,13 +2551,112 @@ func _review_note(info: Dictionary) -> void:
 	_show_note(_t("Бой %d из %d (%s). Пробел — следующий, F6 — отчёт") % [record + 1, int(info.get("tour_records", 0)), String(info.get("tour_where", ""))])
 
 
+## The game's frame shown, all at once.
 func _refresh() -> void:
+	if world_pending:
+		# Another frame than the one being built (a state loaded, an option changed): that one is never shown.
+		_tell_ready_later()
+		world_pending = false
+	_refresh_start()
+	var started := Time.get_ticks_usec()
+	var surfaces := core.fill_world(world_mesh)
+	perf_world += Time.get_ticks_usec() - started
+	_log_hd(0, 0, 0)
+	if hd_sync:
+		# The pack's own pictures this frame asked for, loaded now; the frame built again with them.
+		var loaded_before := hd_sync_loaded
+		var sync_started := Time.get_ticks_usec()
+		if _load_pictures_now():
+			surfaces = core.fill_world(world_mesh)
+			_log_hd(1, hd_sync_loaded - loaded_before, Time.get_ticks_usec() - sync_started)
+	_refresh_show(surfaces, started)
+
+
+## Whether this game frame's scenery may be shown later than the frame: the plain field, nothing changing over (a door, a
+## movie, a menu, a battle, a picture of the screen taken), and a picture that takes long.
+func _can_defer() -> bool:
+	if not world_async or not world_heavy:
+		return false
+	var info := core.info()
+	return info.get("field", false) and int(info.get("screen", -1)) == 1 and not info.get("battle", false) \
+		and info.get("scene_drawn", false) and not info.get("cover", false) and int(info.get("cover_taken", 0)) == cover_taken \
+		and int(info.get("movie_number", -1)) < 0 and int(info.get("menu_mode", -1)) < 0 and hold_left == 0 \
+		and _place_of(info) == last_place and int(info.get("map_loads", -1)) == page_loads
+
+
+func _start_world() -> void:
+	_refresh_start()
+	world_pending = true
+	world_again = false
+	world_waited = 0
+	core.start_world()
+
+
+## The scenery started by _start_world shown, with the rest of its frame. Pictures of the pack it asked for are loaded
+## first, and it is built again with them: shown then on a later rendered frame, unless it must be now.
+func _finish_world(now: bool) -> void:
+	var started := Time.get_ticks_usec()
+	_tell_ready_later()
+	if hd_sync and not world_again:
+		if _load_pictures_now():
+			world_again = true
+			core.start_world()
+			if not now:
+				return
+	world_pending = false
+	var at := Time.get_ticks_usec()
+	var surfaces: Array = core.take_world(world_mesh)
+	perf_world += Time.get_ticks_usec() - at
+	var built_usec := int(core.info().get("build_usec", 0))
+	_refresh_show(surfaces, started)
+	world_light = world_light + 1 if built_usec + Time.get_ticks_usec() - started < WORLD_LIGHT_USEC else 0
+	if world_light >= WORLD_STEADY:
+		world_heavy = false
+
+
+## The pictures uploaded while the scenery was being built. A page of the scene before is not told: the bridge has
+## forgotten that scene's, and _refresh_show is about to drop them.
+func _tell_ready_later() -> void:
+	if world_ready_later.is_empty():
+		return
+	var loads := int(core.info().get("map_loads", -1))
+	for key in world_ready_later:
+		if textures.has(key) and not (key.begins_with("page:") and loads != page_loads):
+			core.mark_texture_ready(key)
+	world_ready_later.clear()
+
+
+func _place_of(info: Dictionary) -> String:
+	return "%d/%d/%d" % [info.get("program", -1), info.get("map", -1), info.get("screen", -1)]
+
+
+## For the counter: the picture's parts so far, and a picture's time since began with its parts since before.
+func _perf_parts() -> Array:
+	return [perf_world, perf_build, perf_mesh, perf_send, perf_flat, perf_info, hd_sync_loaded]
+
+
+func _perf_picture(began: int, before: Array) -> void:
+	var took := Time.get_ticks_usec() - began
+	perf_picture += took
+	if took <= perf_worst_picture:
+		return
+	perf_worst_picture = took
+	# The rest: the pack's pictures loaded on this frame, the world built again with them, the materials.
+	perf_worst_detail = "decor %.0f (calcul %.0f, maillage %.0f, envoi %.0f) 2D %.0f info %.0f reste %.0f | HD chargees %d" % [
+		(perf_world - before[0]) / 1000.0, (perf_build - before[1]) / 1000.0, (perf_mesh - before[2]) / 1000.0,
+		(perf_send - before[3]) / 1000.0, (perf_flat - before[4]) / 1000.0, (perf_info - before[5]) / 1000.0,
+		(took - (perf_world - before[0]) - (perf_flat - before[4]) - (perf_info - before[5])) / 1000.0,
+		hd_sync_loaded - before[6]]
+
+
+## What comes before the scenery is built: the pictures of the screen and the movie, the ones no longer needed dropped.
+func _refresh_start() -> void:
 	var perf_at := Time.get_ticks_usec()
 	var info := core.info()
 	perf_info += Time.get_ticks_usec() - perf_at
 	if review:
 		_review_note(info)
-	var place := "%d/%d/%d" % [info.get("program", -1), info.get("map", -1), info.get("screen", -1)]
+	var place := _place_of(info)
 	if place != last_place:
 		# Where the game is (program, map, screen) whenever it changes, with the game frame and the live run's time.
 		last_place = place
@@ -2520,27 +2672,22 @@ func _refresh() -> void:
 			print("xeno: kinds ", kinds)
 	_follow_pictures(info)
 	_trim_pictures()
-	var started := Time.get_ticks_usec()
+
+
+## What goes with the scenery just built, on the same rendered frame: its materials, the light, the 2D layer, VRAM, the
+## camera, the distances the relief and the lens go by.
+func _refresh_show(surfaces: Array, started: int) -> void:
+	var perf_at := Time.get_ticks_usec()
+	var info := core.info()
 	# A battle is drawn as the PS1 draws it: unlit, in its frame's drawing order (the bridge says so, info.unlit).
 	var unlit: bool = info.get("unlit", false)
 	sun.visible = lit and not unlit
 	environment.ssao_enabled = lit and not unlit and light_quality == 0
-	perf_at = Time.get_ticks_usec()
-	var surfaces := core.fill_world(world_mesh)
-	perf_world += Time.get_ticks_usec() - perf_at
-	_log_hd(0, 0, 0)
-	if hd_sync:
-		# The pack's own pictures this frame asked for, loaded now; the frame built again with them.
-		var loaded_before := hd_sync_loaded
-		var sync_started := Time.get_ticks_usec()
-		if _load_pictures_now():
-			surfaces = core.fill_world(world_mesh)
-			_log_hd(1, hd_sync_loaded - loaded_before, Time.get_ticks_usec() - sync_started)
-	perf_at = Time.get_ticks_usec()
-	info = core.info()
 	perf_info += Time.get_ticks_usec() - perf_at
 	perf_build += int(info.get("build_usec", 0))
 	perf_mesh += int(info.get("mesh_usec", 0))
+	perf_world_thread = info.get("world_thread", false)
+	perf_worst_hand = maxi(perf_worst_hand, int(info.get("hand_usec", 0)))
 	var stages: PackedInt64Array = info.get("stage_usec", PackedInt64Array())
 	for stage in mini(stages.size(), perf_stages.size()):
 		perf_stages[stage] += stages[stage]
@@ -4224,6 +4371,9 @@ func _feed_view(delta: float) -> void:
 				view_zoom += push * VIEW_ZOOM_PER_SECOND * delta * (-1.0 if invert_zoom else 1.0)
 	if view_turn == 0.0 and view_zoom == 0.0 and not view_reset:
 		return
+	# The scenery is being built: the camera's moves wait (view_turn, view_zoom), the game takes them with its next frame.
+	if world_pending:
+		return
 	var screen := int(core.info().get("screen", 0))
 	# EScreenKind: 1 the field, 7 the world map.
 	if screen == 1 or screen == 7:
@@ -4415,6 +4565,8 @@ func _load_controls() -> void:
 	raw_pad_of.clear()
 	_default_tables(key_of, pad_of, raw_pad_of)
 	controls_from = "built-in (unattended run)" if unattended else "built-in"
+	# Steam Frame: the right stick's camera is on unless the player turns it off.
+	mouse_camera = frame_pad != null and not unattended
 	var kept := ConfigFile.new()
 	if unattended or kept.load(SETTINGS_FILE) != OK or not kept.has_section("controls"):
 		print("xeno: controls %s" % _controls_line())
@@ -4435,7 +4587,10 @@ func _load_controls() -> void:
 			table.merge(read, true)
 	analog_move = bool(kept.get_value("controls", "analog", false))
 	stick_dead_zone = clampf(float(kept.get_value("controls", "dead_zone", STICK_DEAD_ZONE)), 0.2, 0.9)
-	mouse_camera = bool(kept.get_value("controls", "mouse_camera", false))
+	mouse_camera = bool(kept.get_value("controls", "mouse_camera", mouse_camera))
+	# A file kept by an earlier Frame build holds the old default (off): not the player's choice, turned on once.
+	if frame_pad != null and not kept.has_section_key("controls", "frame_camera"):
+		mouse_camera = true
 	invert_zoom = bool(kept.get_value("controls", "invert_zoom", false))
 	view_level = clampi(int(kept.get_value("controls", "sensitivity", VIEW_LEVEL_DEFAULT)), 1, 10)
 	print("xeno: controls %s; mouse camera %s (sensitivity %d)" % [_controls_line(), "on" if mouse_camera else "off", view_level])
@@ -4456,6 +4611,8 @@ func _save_controls() -> void:
 	settings.set_value("controls", "dead_zone", stick_dead_zone)
 	settings.set_value("controls", "mouse_camera", mouse_camera)
 	settings.set_value("controls", "invert_zoom", invert_zoom)
+	if frame_pad != null:
+		settings.set_value("controls", "frame_camera", true)
 	settings.set_value("controls", "sensitivity", view_level)
 	var error := settings.save(SETTINGS_FILE)
 	controls_from = SETTINGS_FILE
@@ -5369,9 +5526,14 @@ func _build_cheat_panel() -> void:
 ## On a phone the panel is drawn larger: up to PANEL_TOUCH_SCALE, less where the screen would not hold it. The lists that
 ## drop down are windows of their own, outside that scale: their letters are enlarged alike.
 func _enlarge_cheat_panel(center: Control) -> void:
+	var panel: Control = center.get_child(0)
 	var fit := func():
 		var view := get_viewport().get_visible_rect().size
 		var scale := clampf(minf(view.x / 1220.0, view.y / 680.0), 1.0, PANEL_TOUCH_SCALE)
+		if frame_pad != null:
+			# The headset's screen fills the sight: smaller than on a phone, and never past its edges.
+			var need := panel.get_combined_minimum_size()
+			scale = minf(scale * PANEL_FRAME_PART, PANEL_FRAME_MARGIN * minf(view.x / need.x, view.y / need.y))
 		center.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT)
 		center.position = Vector2.ZERO
 		center.size = view / scale
@@ -5381,6 +5543,10 @@ func _enlarge_cheat_panel(center: Control) -> void:
 			option.get_popup().add_theme_constant_override("v_separation", roundi(8 * scale))
 	fit.call()
 	get_viewport().size_changed.connect(fit)
+	if frame_pad != null:
+		# The panel's real size is known once its texts are laid out, and changes with the tab and the language.
+		panel.minimum_size_changed.connect(fit, CONNECT_DEFERRED)
+		cheat_layer.visibility_changed.connect(fit, CONNECT_DEFERRED)
 
 
 ## The Controls tab: each of the pad's 14 buttons with its key and its gamepad button (pressed: the next key or gamepad
@@ -5439,7 +5605,7 @@ func _build_controls_tab(tabs: TabContainer) -> void:
 		_default_tables(key_of, pad_of, raw_pad_of)
 		analog_move = false
 		stick_dead_zone = STICK_DEAD_ZONE
-		mouse_camera = false
+		mouse_camera = frame_pad != null
 		invert_zoom = false
 		view_dragging = false
 		view_level = VIEW_LEVEL_DEFAULT
@@ -6095,6 +6261,9 @@ func _build_fps_counter(args: Dictionary) -> void:
 			fps_label.text += "\nmax: jeu %.0f image %.0f total %.0f | dessin CPU %.0f" % [
 				perf_worst_game / 1000.0, perf_worst_picture / 1000.0, perf_worst / 1000.0, draw]
 			fps_label.text += "\n" + perf_worst_detail
+			# The scenery's own thread: on or off, and the longest time lost handing the work over and back.
+			fps_label.text += "\nfil decor: " + ("%s, attente max %.1f ms" % [("differe de %d" % world_lag) if world_async and world_heavy else "direct",
+				perf_worst_hand / 1000.0] if perf_world_thread else "non")
 		perf_lay_ways.fill(0)
 		perf_lay_changed = 0
 		perf_stages.fill(0)
@@ -6111,6 +6280,7 @@ func _build_fps_counter(args: Dictionary) -> void:
 		perf_worst_game = 0
 		perf_worst_picture = 0
 		perf_worst_detail = ""
+		perf_worst_hand = 0
 		perf_frames = 0)
 	touch_layer.add_child(timer)
 	var button := Button.new()

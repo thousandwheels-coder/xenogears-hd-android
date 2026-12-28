@@ -86,9 +86,13 @@ var recenter_wait := 30
 ## OpenXR off): the game, whose load blocks for some seconds, is added only once the headset has given it the focus,
 ## and the controllers are read PAD_DELAY after that. Until then only the empty action set "idle" is synced (Godot
 ## reports an error each frame with no active set at all).
-const FOCUS_TIMEOUT := 15.0
-const SETTLE := 1.0
-const PAD_DELAY := 2.0
+## The focus given at a start is often taken back within a second, then given for good some seconds later. When that fell
+## into the game's load, the runtime crashed as the controllers were first read (2 starts of 10, 28.12.2026: a null
+## pointer in vrclient.so, CInputFilter_JoystickSettings under xrSyncActions). So the load waits for a focus held
+## SETTLE seconds without a break.
+const FOCUS_TIMEOUT := 20.0
+const SETTLE := 1.5
+const PAD_DELAY := 3.0
 var focused := false
 var loaded := false
 var pads_on := false
@@ -177,7 +181,7 @@ func _ready() -> void:
 	loaded = true
 
 
-## "Loading" on the screen until the headset has given the game the focus (or FOCUS_TIMEOUT has passed), then SETTLE more.
+## "Loading" on the screen until the game has kept the headset's focus for SETTLE seconds (or FOCUS_TIMEOUT has passed).
 func _wait_for_headset() -> void:
 	# One on each eye's picture.
 	var notes: Array[Label] = []
@@ -190,13 +194,12 @@ func _wait_for_headset() -> void:
 		note.size = Vector2(picture)
 		target.add_child(note)
 		notes.append(note)
-	var until := Time.get_ticks_msec() + int(FOCUS_TIMEOUT * 1000.0)
-	while not focused and Time.get_ticks_msec() < until:
+	var began := Time.get_ticks_msec()
+	var held := 0.0
+	while held < SETTLE and Time.get_ticks_msec() < began + int(FOCUS_TIMEOUT * 1000.0):
 		await get_tree().process_frame
-	until = Time.get_ticks_msec() + int(SETTLE * 1000.0)
-	while Time.get_ticks_msec() < until:
-		await get_tree().process_frame
-	print("frame: loading the game, focus %s" % focused)
+		held = held + minf(get_process_delta_time(), 0.1) if focused else 0.0
+	print("frame: loading the game, focus %s held %.1f s, waited %.1f s" % [focused, held, (Time.get_ticks_msec() - began) / 1000.0])
 	for note in notes:
 		note.queue_free()
 
@@ -379,6 +382,7 @@ func _on_focus() -> void:
 
 ## The headset's menu is over the game.
 func _on_focus_lost() -> void:
+	print("frame: focus lost" if focused else "frame: visible, no focus yet")
 	focused = false
 	pads_on = false
 	xr.set_action_set_active("xeno", false)

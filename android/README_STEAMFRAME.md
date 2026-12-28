@@ -87,7 +87,7 @@ The HD pack, the French translation / undub order and the HD video folder names 
 | A / B / X / Y | Cross / Circle / Square / Triangle |
 | D-pad | Directions |
 | Left stick | Move |
-| Right stick | Camera (when enabled in F1 > Controls) |
+| Right stick | Camera (on by default, F1 > Controls turns it off) |
 | Right stick click | Reset the camera |
 | Bumpers / triggers | L1, R1 / L2, R2 |
 | Menu / View | Start / Select |
@@ -112,6 +112,7 @@ To change the rest, create `XenogearsHD/args.txt` on the headset (one or several
 | `eye_res=` | `1.3` | resolution of the headset's picture (0.8 to 1.6) |
 | `hz=` | `90` | headset refresh rate |
 | `stereo=` | menu | relief, 0 to 3 |
+| `async_world=` | `2` | heavy scenes (towns): the scenery is built beside the headset's frames and shown one or two of them later; `1`, `0`: all at once, as before |
 | `shadow_splits=` `shadow_size=` `shadow_distance=` | `1` `2048` `12` | sun shadow quality |
 
 The options of the phone and PC versions (`lang=`, `boot=`, `turbo=`...) work too.

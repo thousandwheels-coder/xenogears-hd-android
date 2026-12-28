@@ -2,7 +2,7 @@ extends Node
 ## The Steam Frame's controllers as the PS1 pad. main.gd reads take(), stick() and view_push() as it reads a gamepad.
 ##
 ## Right hand: A = Cross, B = Circle, X = Square, Y = Triangle, menu = Start. Left hand: d-pad, view = Select.
-## Bumpers = L1 / R1, triggers = L2 / R2, left stick = move, right stick = camera (when turned on in F1 > Controls),
+## Bumpers = L1 / R1, triggers = L2 / R2, left stick = move, right stick = camera (on unless turned off in F1 > Controls),
 ## right stick click = camera back.
 ## Left stick click = the port's menu; while it (or the F1 panel) is open, the right controller points at the screen,
 ## the trigger clicks, the right stick scrolls and B closes. Both grips held = screen brought back in front of you.
