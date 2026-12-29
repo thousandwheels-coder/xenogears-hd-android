@@ -877,6 +877,7 @@ namespace godot
 		Out["waiting"] = Info.Waiting;
 		Out["scene_lines"] = Info.SceneLines;
 		Out["world_map"] = Info.bWorldMap;
+		Out["map_nearest"] = Info.MapNearest;
 		Out["world_scene"] = Info.WorldScene;
 		Out["travel_mode"] = Info.TravelMode;
 		Out["map_place"] = Info.MapPlace;

@@ -42,7 +42,7 @@ extends Node3D
 ##   pack: how dark; 1 black as the game's, the default)  pixelsmooth=0 (a sprite's pieces without a pack picture in square
 ##   texels, as before; default: their steps as slopes)  shadow_size= shadow_filter= shadow_blur= shadow_splits=
 ##   shadow_distance= (the sun's shadow map, Godot's defaults and 40)
-##   compass=<0..1> compass_cluts=x:y:depth,... (the field's compass pushed to the window's right edge on a wide screen; 0 in place)
+##   compass=<0..1> compass_cluts=x:y:depth,... (the field's compass and the world map's small map pushed to the window's right edge on a wide screen; 0 in place)
 ##   hdwait=1 (the frame waits for the pack's pictures it draws), soundlead=<N> (the sound's lead: 3 on Android, else 1)
 ##   Android (touch screen): touch=auto|1|0, touch_alpha=, touch_size=, touch_haptic=<ms>, touch_safe=1 (touch_pad.gd); the
 ##   words of XenogearsHD/args.txt on the phone are taken as if they followed Play.cmd
@@ -2747,8 +2747,9 @@ func _refresh_show(surfaces: Array, started: int) -> void:
 	var scene: bool = int(info.get("gears_drawn", 0)) == 0
 	mini_wanted = controlled or fighting or (playable and scene and info.get("field", false))
 	# Steam Frame: no lens blur where the depth buffer holds no distances: a battle writes its drawing order there, and
-	# the title (field map 490) is a flat backdrop. Nor under a menu of the game.
-	frame_lens_ok = not info.get("battle", false) and int(info.get("menu_mode", -1)) < 0 \
+	# the title (field map 490) is a flat backdrop. Nor under a menu of the game, nor on the world map: its depths are an
+	# order too, and a far town must stay in sight.
+	frame_lens_ok = not info.get("battle", false) and not info.get("world_map", false) and int(info.get("menu_mode", -1)) < 0 \
 		and not (info.get("field", false) and int(info.get("map", -1)) == 490)
 	frame_lens_far = fighting and int(info.get("menu_mode", -1)) < 0
 	# Dust: where the blur shows.
@@ -3914,6 +3915,13 @@ func _follow_dust(delta: float) -> void:
 ## The motes set in the world of this frame: its view transform, the box where the camera looks, at the leader's distance
 ## (leader_position is in whole units; the world's y points down).
 func _follow_depth(info: Dictionary) -> void:
+	if info.get("world_map", false):
+		# The world map has no view transform: the bridge gives the nearest ground of the picture. The whole map then stands
+		# behind the screen, and the small map drawn on the screen stays in front of it, as it is drawn.
+		var nearest := float(info.get("map_nearest", 0.0))
+		if nearest > 0.0:
+			frame_depth = nearest
+		return
 	var view := core.view_transform()
 	# A frame without a view (a movie, a map change) keeps the last distance.
 	if view.basis.x.length() <= 0.0:
@@ -4861,7 +4869,7 @@ void vertex() {
 	// height and centred, or spread across its whole width for what spans the display.
 	vec2 size = 2.0 / abs(vec2(SCREEN_MATRIX[0][0], SCREEN_MATRIX[1][1]));
 	float scale = size.y / screen.y;
-	vec2 at = clut.z > 0.5 ? vec2(VERTEX.x / screen.x * size.x, VERTEX.y * scale) : vec2(size.x * 0.5 + (VERTEX.x - screen.x * 0.5) * scale, VERTEX.y * scale);
+	vec2 at = clut.z > 0.5 && clut.z < 1.5 ? vec2(VERTEX.x / screen.x * size.x, VERTEX.y * scale) : vec2(size.x * 0.5 + (VERTEX.x - screen.x * 0.5) * scale, VERTEX.y * scale);
 	// The compass's pieces (sprites/ai/redraw/gaps_1115/compass_frame.py): the dial, CLUT (0, 251) at depth 1; its
 	// shadow, CLUT (256, 242) at depth 0. Shifted right by the side band (all of it at compass_edge 1), unclipped.
 	bool compass = false;
@@ -4876,7 +4884,8 @@ void vertex() {
 			}
 		}
 	}
-	if (compass) {
+	// So is the world map's small map (the bridge's Spans 2), its picture and its dots together.
+	if (compass || (compass_edge > 0.0 && clut.z > 1.5)) {
 		at.x += max(size.x - screen.x * scale, 0.0) * 0.5 * compass_edge;
 	}
 	area_px = (area.z > area.x && clut.z < 0.5 && !compass)

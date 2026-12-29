@@ -447,6 +447,8 @@ namespace Xeno
 		 */
 		bool bWorldMap = false;
 		int WorldScene = -1, TravelMode = 0, MapPlace = -1, CameraYaw = 0;
+		/** The world map's nearest ground in the picture, from the eye, in the scene's units (0: not known): where a view in relief sets its window. */
+		float MapNearest = 0.0f;
 		/** The last BuildWorld's world map polygons, by layer (EWorldMapLayer: terrain, sky, horizon, sprite, model, shadow, billboard, cloud, particle, gear, effect), and one-sided triangles dropped facing away. */
 		int MapPolygons = 0, MapOneSidedDropped = 0;
 		/** Of its scenery, pieces whose texels the program animates (looked up upload by upload each frame), and those drawn from the pack. */

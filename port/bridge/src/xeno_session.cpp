@@ -4936,7 +4936,7 @@ namespace Xeno
 				}
 				Look.Flags = (Primitive.bModulate ? 0.0f : FlagRaw) + (bSemi ? FlagSemi : 0.0f)
 					+ (Primitive.Blend == EDrawBlend::SemiTransparentAll ? FlagSemiAll : 0.0f);
-				Look.Spans = Primitive.bSpansDisplay || bListSpans ? 1.0f : 0.0f;
+				Look.Spans = Primitive.bSpansDisplay || bListSpans ? 1.0f : bListAtEdge ? 2.0f : 0.0f;
 				// A list of a screen with other lines than the layer's (the world map's 216 under a menu's 224, a card's 224 over
 				// the world map's 216): each screen is fitted to the display's height, centred, so its pixels scale about the
 				// middle column (ListScale = the layer's lines over the list's). A list whose screen counts more columns across
@@ -9078,7 +9078,9 @@ namespace Xeno
 		/** The frame's 2D lists: the minimap and the windows in the screen's place, then its fade over the scene's rows. */
 		void PushMapLayers(FCollector& Into, const FVram& Vram, const FWorldMapFrame& Frame)
 		{
+			bListAtEdge = true;
 			PushDrawList(Into, Vram, Frame.Minimap);
+			bListAtEdge = false;
 			PushDrawList(Into, Vram, Frame.Windows);
 			bListSpans = true;
 			PushDrawList(Into, Vram, Frame.Screen);
@@ -9086,6 +9088,8 @@ namespace Xeno
 		}
 		/** The 2D primitives pushed now are drawn across the display's whole width (the world map's fade over the scene's rows). */
 		bool bListSpans = false;
+		/** Those pushed now may go with the display's right edge (the world map's minimap): Spans 2, main.gd's flat shader moves them. */
+		bool bListAtEdge = false;
 		/** The VRAM rectangles the program's texture animations have written since its run began (palettes and tiles). */
 		std::vector<FVramRect> MapAnimated;
 
@@ -12496,6 +12500,34 @@ namespace Xeno
 		return ByKind;
 	}
 
+	namespace
+	{
+		/**
+		 * How far ahead of the eye the nearest ground of a world map frame lies (whole units; 0 where the target is not
+		 * ahead): on the flat ground at the target's height, the one seen at the picture's lowest line, or the target.
+		 */
+		float MapNearestGround(const FWorldMapFrame& Frame, float TargetY, float Lines)
+		{
+			// The ground's normal and the target as the camera sees them (x right, y down, z ahead).
+			std::array<float, 3> Normal{}, Target{};
+			for (std::size_t Row = 0; Row < 3; ++Row)
+			{
+				Normal[Row] = Frame.Camera.M[Row][1] / static_cast<float>(FGteMatrix::One);
+				Target[Row] = Normal[Row] * TargetY + Frame.Camera.T[Row];
+			}
+			if (Target[2] <= 0.0f)
+			{
+				return 0.0f;
+			}
+			const float Down = (Lines - Frame.ScreenCenterY) / static_cast<float>(std::max<int32>(Frame.ProjectionDistance, 1));
+			const float Under = Normal[0] * Target[0] + Normal[1] * Target[1] + Normal[2] * Target[2];
+			const float Along = Normal[1] * Down + Normal[2];
+			const float Lowest = Under > 0.0f && Along > 1e-4f ? Under / Along : Target[2];
+			// Never too close: a hill or a low camera would push the whole map far behind the screen.
+			return std::clamp(Lowest, 0.3f * Target[2], Target[2]);
+		}
+	}
+
 	FFrameInfo FSession::Info() const
 	{
 		FFrameInfo Info;
@@ -12702,6 +12734,7 @@ namespace Xeno
 				Info.bSceneDrawn = true;
 				Info.Tick = static_cast<int>(Frame->Tick);
 				Info.ProjectionDistance = static_cast<float>(std::max<int32>(Frame->ProjectionDistance, 1));
+				Info.MapNearest = MapNearestGround(*Frame, static_cast<float>(Context.Orbit.Target[1]), static_cast<float>(FImpl::WorldMapScreen.Height)) * ViewScale;
 			}
 		}
 		else if (I.Battle() != nullptr)
