@@ -1,5 +1,6 @@
 #pragma once
 
+#include "xeno_build_thread.h"
 #include "xeno_session.h"
 
 #include <godot_cpp/classes/array_mesh.hpp>
@@ -109,6 +110,19 @@ namespace godot
 		int vram_rows() const;
 		/** Clears the mesh and adds its surfaces; returns each surface's [blend mode, pack picture path or ""] in order. */
 		Array fill_world(const Ref<ArrayMesh>& mesh);
+		/**
+		 * The world built on a thread of its own (xeno_build_thread.h), always the same one: what LayScenery keeps from a
+		 * frame to the next is that thread's. fill_world still waits for it. Off by default: built on the caller's thread.
+		 */
+		void set_world_thread(bool on);
+		/**
+		 * fill_world in two: start_world has the frame's world built on its thread and returns at once, take_world (once
+		 * world_built says so; before, it waits) fills the mesh with it. Between the two every other call waits for the
+		 * thread first (Game()), but the sound's and the clock's, which nothing the thread does reads or writes.
+		 */
+		void start_world();
+		bool world_built() const;
+		Array take_world(const Ref<ArrayMesh>& mesh);
 		Array fill_screen(const Ref<ArrayMesh>& mesh);
 		/**
 		 * The 2D layer as canvas meshes, one ArrayMesh per run (meshes grows to as many as are needed; those past the runs
@@ -198,9 +212,19 @@ namespace godot
 		std::unordered_map<int, FJob> Jobs;
 		std::unordered_map<int, Ref<Image>> Built;
 		int NextJob = 1;
-		Xeno::FSession Session;
+		/**
+		 * The session for every call that reads or changes the game: a world being built is waited for first, so nothing
+		 * ever touches the session while its thread does. Only what builds the world uses Session itself.
+		 */
+		Xeno::FSession& Game() const;
+		mutable Xeno::FSession Session;
 		std::vector<Xeno::FSurface> World;
 		std::vector<Xeno::FSurface> Screen;
 		std::vector<int16_t> SoundScratch;
+		bool bWorldThread = false;
+		/** The last build's own time, written by its thread. */
+		int64_t WorldUsec = 0;
+		/** After what it works on (Session, World): destroyed, and so stopped, before them. */
+		mutable Xeno::FBuildThread WorldThread;
 	};
 }

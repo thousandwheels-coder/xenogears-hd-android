@@ -14,6 +14,7 @@
 #include <godot_cpp/variant/packed_vector3_array.hpp>
 #include <godot_cpp/variant/vector4.hpp>
 
+#include <algorithm>
 #include <cstring>
 
 namespace godot
@@ -85,6 +86,8 @@ namespace godot
 	{
 		/** For the FPS counter: the last fill_world's build and mesh times, in microseconds. */
 		static int64_t GBuildUsec = 0, GMeshUsec = 0;
+		/** How long the caller stood waiting for the build's thread beyond the build itself (0: built on the caller's). */
+		static int64_t GHandUsec = 0;
 		static int64_t GMeshSendUsec = 0, GMeshSurfaces = 0, GMeshVertices = 0;
 
 		/** A pack picture's file: from the pack's zip when the path is under one (xeno_pack_zip.h), else from the disk. */
@@ -280,13 +283,13 @@ namespace godot
 
 	XenoCore::XenoCore()
 	{
-		Session.SetPictureReader(ReadPicture);
+		Game().SetPictureReader(ReadPicture);
 	}
 
 	Ref<Image> XenoCore::page_image(const String& key) const
 	{
 		int Size = 0;
-		const std::vector<uint8_t> Rgba = Session.PageImage(key.utf8().get_data(), Size);
+		const std::vector<uint8_t> Rgba = Game().PageImage(key.utf8().get_data(), Size);
 		PackedByteArray Data;
 		Data.resize(static_cast<int64_t>(Rgba.size()));
 		std::memcpy(Data.ptrw(), Rgba.data(), Rgba.size());
@@ -296,7 +299,7 @@ namespace godot
 	Ref<Image> XenoCore::texel_kinds(const String& key) const
 	{
 		int Width = 0, Height = 0;
-		const std::vector<uint8_t> Kinds = Session.TexelKinds(key.utf8().get_data(), Width, Height);
+		const std::vector<uint8_t> Kinds = Game().TexelKinds(key.utf8().get_data(), Width, Height);
 		if (Kinds.empty())
 		{
 			return Ref<Image>();
@@ -309,27 +312,27 @@ namespace godot
 
 	String XenoCore::open(const String& games_folder, const String& translation_image)
 	{
-		return ToGodot(Session.Open(games_folder.utf8().get_data(), translation_image.utf8().get_data()));
+		return ToGodot(Game().Open(games_folder.utf8().get_data(), translation_image.utf8().get_data()));
 	}
 
 	void XenoCore::set_voices(const String& choice)
 	{
-		Session.SetVoices(choice.utf8().get_data());
+		Game().SetVoices(choice.utf8().get_data());
 	}
 
 	int XenoCore::voice_discs_held() const
 	{
-		return Session.VoiceDiscsHeld();
+		return Game().VoiceDiscsHeld();
 	}
 
 	String XenoCore::voice_splice_report() const
 	{
-		return String::utf8(Session.VoiceSpliceReport(false).c_str());
+		return String::utf8(Game().VoiceSpliceReport(false).c_str());
 	}
 
 	String XenoCore::language() const
 	{
-		return ToGodot(Session.Language());
+		return ToGodot(Game().Language());
 	}
 
 	Dictionary XenoCore::survey_discs(const String& folder) const
@@ -362,7 +365,7 @@ namespace godot
 	Array XenoCore::open_messages() const
 	{
 		Array Messages;
-		for (const Xeno::FSession::FOpenMessage& Message : Session.OpenMessages())
+		for (const Xeno::FSession::FOpenMessage& Message : Game().OpenMessages())
 		{
 			Dictionary Entry;
 			Entry["map"] = Message.Map;
@@ -380,22 +383,22 @@ namespace godot
 
 	String XenoCore::set_pack(const String& folder)
 	{
-		return ToGodot(Session.SetPack(folder.utf8().get_data()));
+		return ToGodot(Game().SetPack(folder.utf8().get_data()));
 	}
 
 	String XenoCore::set_frames_fix(const String& path)
 	{
-		return ToGodot(Session.SetFramesFix(path.utf8().get_data()));
+		return ToGodot(Game().SetFramesFix(path.utf8().get_data()));
 	}
 
 	String XenoCore::pack_frames_text(const String& name) const
 	{
-		return ToGodot(Session.PackFramesText(name.utf8().get_data()));
+		return ToGodot(Game().PackFramesText(name.utf8().get_data()));
 	}
 
 	Dictionary XenoCore::pack_part_roots() const
 	{
-		const std::array<std::string, 3> Roots = Session.PackPartRoots();
+		const std::array<std::string, 3> Roots = Game().PackPartRoots();
 		Dictionary Out;
 		Out["frames"] = String::utf8(Roots[0].c_str());
 		Out["ground"] = String::utf8(Roots[1].c_str());
@@ -405,79 +408,79 @@ namespace godot
 
 	int XenoCore::pack_pictures() const
 	{
-		return Session.PackPictures();
+		return Game().PackPictures();
 	}
 
 	void XenoCore::set_options(bool hd, bool original_shadows, bool soft_shadows, bool hd_sprites)
 	{
-		Session.SetOptions({hd, original_shadows, soft_shadows, hd_sprites});
+		Game().SetOptions({hd, original_shadows, soft_shadows, hd_sprites});
 	}
 
 	String XenoCore::enter_field(int map)
 	{
-		return ToGodot(Session.EnterField(map));
+		return ToGodot(Game().EnterField(map));
 	}
 
 	String XenoCore::set_alias_index(const String& path)
 	{
-		return ToGodot(Session.SetAliasIndex(path.utf8().get_data()));
+		return ToGodot(Game().SetAliasIndex(path.utf8().get_data()));
 	}
 
 	String XenoCore::set_alias_table(const String& path)
 	{
-		return ToGodot(Session.SetAliasTable(path.utf8().get_data()));
+		return ToGodot(Game().SetAliasTable(path.utf8().get_data()));
 	}
 
 	int XenoCore::alias_table_rows() const
 	{
-		return Session.AliasTableRows();
+		return Game().AliasTableRows();
 	}
 
 	String XenoCore::set_alias_record(const String& path)
 	{
-		return ToGodot(Session.SetAliasRecord(path.utf8().get_data()));
+		return ToGodot(Game().SetAliasRecord(path.utf8().get_data()));
 	}
 
 	String XenoCore::enter_field_keeping(int map)
 	{
-		return ToGodot(Session.EnterFieldKeeping(map));
+		return ToGodot(Game().EnterFieldKeeping(map));
 	}
 
 	String XenoCore::enter_world_map(int story, int scene, int entrance)
 	{
-		return ToGodot(Session.EnterWorldMap(story, scene, entrance));
+		return ToGodot(Game().EnterWorldMap(story, scene, entrance));
 	}
 
 	String XenoCore::load_card(const String& path, int slot)
 	{
 		std::string Listing;
-		const std::string Error = Session.LoadCard(path.utf8().get_data(), slot, Listing);
+		const std::string Error = Game().LoadCard(path.utf8().get_data(), slot, Listing);
 		return ToGodot(slot < 0 && Error.empty() ? Listing : Error);
 	}
 
 	String XenoCore::set_save_folder(const String& folder)
 	{
-		return ToGodot(Session.SetSaveFolder(folder.utf8().get_data()));
+		return ToGodot(Game().SetSaveFolder(folder.utf8().get_data()));
 	}
 
 	String XenoCore::save_state(const String& path)
 	{
-		return ToGodot(Session.SaveState(path.utf8().get_data()));
+		return ToGodot(Game().SaveState(path.utf8().get_data()));
 	}
 
 	String XenoCore::load_state(const String& path)
 	{
-		return ToGodot(Session.LoadState(path.utf8().get_data()));
+		return ToGodot(Game().LoadState(path.utf8().get_data()));
 	}
 
 	void XenoCore::set_rolling_state(int every)
 	{
-		Session.SetRollingState(every);
+		Game().SetRollingState(every);
 	}
 
 	Dictionary XenoCore::rolling_stats() const
 	{
-		const Xeno::FRollingStats Stats = Session.RollingStats();
+		const Xeno::FRollingStats Stats = Game().RollingStats();
 		Dictionary Out;
 		Out["every"] = Stats.Every;
 		Out["tries"] = static_cast<int64_t>(Stats.Tries);
@@ -490,7 +493,7 @@ namespace godot
 
 	Dictionary XenoCore::write_report_state(const String& path)
 	{
-		const Xeno::FReportState State = Session.WriteReportState(path.utf8().get_data());
+		const Xeno::FReportState State = Game().WriteReportState(path.utf8().get_data());
 		Dictionary Out;
 		Out["source"] = ToGodot(State.Source);
 		Out["error"] = ToGodot(State.Error);
@@ -510,17 +513,17 @@ namespace godot
 
 	String XenoCore::frame_report()
 	{
-		return ToGodot(Session.FrameReport());
+		return ToGodot(Game().FrameReport());
 	}
 
 	String XenoCore::add_view_input(double turn, double tilt, double zoom, bool reset)
 	{
-		return ToGodot(Session.AddViewInput(static_cast<float>(turn), static_cast<float>(tilt), static_cast<float>(zoom), reset));
+		return ToGodot(Game().AddViewInput(static_cast<float>(turn), static_cast<float>(tilt), static_cast<float>(zoom), reset));
 	}
 
 	Dictionary XenoCore::view_state() const
 	{
-		const Xeno::FViewState View = Session.ViewState();
+		const Xeno::FViewState View = Game().ViewState();
 		Dictionary Out;
 		Out["program"] = String::utf8(View.Program.c_str());
 		Out["shown"] = View.bShown;
@@ -537,7 +540,7 @@ namespace godot
 
 	String XenoCore::step(int buttons, int stick_x, int stick_y, bool analog, int stick_buttons)
 	{
-		const String Out = ToGodot(Session.Step(static_cast<uint16_t>(buttons), static_cast<uint8_t>(stick_x), static_cast<uint8_t>(stick_y), analog,
+		const String Out = ToGodot(Game().Step(static_cast<uint16_t>(buttons), static_cast<uint8_t>(stick_x), static_cast<uint8_t>(stick_y), analog,
 			static_cast<uint16_t>(stick_buttons)));
 		// XENO_DUMP_VRAM=<file> (07.12.2026, for checks: the original texels of the scenery's textures): the scene's VRAM,
 		// 1024 x rows 16-bit units, written over every 30 steps, so a run ends with a recent one.
@@ -545,11 +548,11 @@ namespace godot
 		static int Steps = 0;
 		if (DumpPath != nullptr && *DumpPath != 0 && ++Steps % 30 == 0)
 		{
-			if (const uint16_t* Units = Session.VramOf(Xeno::SceneVram))
+			if (const uint16_t* Units = Game().VramOf(Xeno::SceneVram))
 			{
 				if (std::FILE* File = std::fopen(DumpPath, "wb"))
 				{
-					std::fwrite(Units, 2, static_cast<std::size_t>(1024) * Session.VramRows(), File);
+					std::fwrite(Units, 2, static_cast<std::size_t>(1024) * Game().VramRows(), File);
 					std::fclose(File);
 				}
 			}
@@ -574,7 +577,7 @@ namespace godot
 
 	Dictionary XenoCore::cheat_state() const
 	{
-		const Xeno::FCheatState State = Session.CheatState();
+		const Xeno::FCheatState State = Game().CheatState();
 		Dictionary Out;
 		Out["can_edit"] = State.bCanEdit;
 		Out["in_battle"] = State.bInBattle;
@@ -644,7 +647,7 @@ namespace godot
 	Array XenoCore::cheat_items(int list) const
 	{
 		Array Out;
-		for (const Xeno::FCheatItem& Item : Session.CheatItems(list, false))
+		for (const Xeno::FCheatItem& Item : Game().CheatItems(list, false))
 		{
 			Out.push_back(Array::make(Item.Id, ToGodot(Item.Name), Item.Count));
 		}
@@ -653,7 +656,7 @@ namespace godot
 
 	String XenoCore::cheat(const String& command)
 	{
-		return ToGodot(Session.Cheat(command.utf8().get_data()));
+		return ToGodot(Game().Cheat(command.utf8().get_data()));
 	}
 
 	String XenoCore::ask_battling(const PackedInt32Array& parameters)
@@ -663,12 +666,12 @@ namespace godot
 		{
 			Bytes[static_cast<std::size_t>(Byte)] = parameters[Byte];
 		}
-		return ToGodot(Session.AskBattling(Bytes));
+		return ToGodot(Game().AskBattling(Bytes));
 	}
 
 	String XenoCore::ask_field_movie(int number, int end_frame)
 	{
-		return ToGodot(Session.AskFieldMovie(number, end_frame));
+		return ToGodot(Game().AskFieldMovie(number, end_frame));
 	}
 
 	int XenoCore::game_pace() const
@@ -683,22 +686,22 @@ namespace godot
 
 	void XenoCore::set_battle_flashes(int level)
 	{
-		Session.SetBattleFlashes(level);
+		Game().SetBattleFlashes(level);
 	}
 
 	int XenoCore::battle_flashes() const
 	{
-		return Session.BattleFlashes();
+		return Game().BattleFlashes();
 	}
 
 	void XenoCore::set_palette_hold(bool on)
 	{
-		Session.SetPaletteHold(on);
+		Game().SetPaletteHold(on);
 	}
 
 	bool XenoCore::palette_hold() const
 	{
-		return Session.PaletteHold();
+		return Game().PaletteHold();
 	}
 
 	int XenoCore::sound_rate() const
@@ -713,12 +716,12 @@ namespace godot
 
 	String XenoCore::hear(int latency_frames)
 	{
-		return ToGodot(Session.Hear(latency_frames));
+		return ToGodot(Game().Hear(latency_frames));
 	}
 
 	PackedFloat32Array XenoCore::screen_wave() const
 	{
-		const std::vector<float> Cells = Session.ScreenWave();
+		const std::vector<float> Cells = Game().ScreenWave();
 		PackedFloat32Array Out;
 		Out.resize(static_cast<int64_t>(Cells.size()));
 		for (std::size_t Index = 0; Index < Cells.size(); ++Index)
@@ -752,7 +755,7 @@ namespace godot
 
 	Dictionary XenoCore::info() const
 	{
-		const Xeno::FFrameInfo Info = Session.Info();
+		const Xeno::FFrameInfo Info = Game().Info();
 		Dictionary Out;
 		Out["program"] = Info.Program;
 		Out["map"] = Info.Map;
@@ -857,14 +860,16 @@ namespace godot
 		Out["player_controlled"] = Info.bPlayerControlled;
 		Out["build_usec"] = GBuildUsec;
 		Out["mesh_usec"] = GMeshUsec;
+		Out["world_thread"] = bWorldThread;
+		Out["hand_usec"] = GHandUsec;
 		PackedInt64Array Stages;
-		for (const int64_t Usec : Session.BuildStageUsec())
+		for (const int64_t Usec : Game().BuildStageUsec())
 		{
 			Stages.push_back(Usec);
 		}
 		Out["stage_usec"] = Stages;
-		Out["lay_changed"] = Session.LayWhy()[0];
-		Out["lay_order"] = Session.LayWhy()[1];
+		Out["lay_changed"] = Game().LayWhy()[0];
+		Out["lay_order"] = Game().LayWhy()[1];
 		Out["mesh_send_usec"] = GMeshSendUsec;
 		Out["mesh_surfaces"] = GMeshSurfaces;
 		Out["mesh_vertices"] = GMeshVertices;
@@ -908,8 +913,8 @@ namespace godot
 	PackedByteArray XenoCore::vram() const
 	{
 		PackedByteArray Out;
-		const uint16_t* Units = Session.Vram();
-		const int64_t Bytes = 1024LL * Session.VramRows() * 2;
+		const uint16_t* Units = Game().Vram();
+		const int64_t Bytes = 1024LL * Game().VramRows() * 2;
 		Out.resize(Bytes);
 		if (Units != nullptr)
 		{
@@ -924,33 +929,82 @@ namespace godot
 
 	int XenoCore::vram_rows() const
 	{
-		return Session.VramRows();
+		return Game().VramRows();
 	}
 
-	Array XenoCore::fill_world(const Ref<ArrayMesh>& mesh)
+	Xeno::FSession& XenoCore::Game() const
+	{
+		WorldThread.Wait();
+		return Session;
+	}
+
+	void XenoCore::set_world_thread(bool on)
+	{
+		WorldThread.Wait();
+		bWorldThread = on;
+	}
+
+	void XenoCore::start_world()
+	{
+		WorldThread.Start([this]()
+		{
+			const auto Began = std::chrono::steady_clock::now();
+			Session.BuildWorld(World);
+			WorldUsec = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - Began).count();
+		});
+	}
+
+	bool XenoCore::world_built() const
+	{
+		return !WorldThread.Busy();
+	}
+
+	Array XenoCore::take_world(const Ref<ArrayMesh>& mesh)
 	{
 		const auto From = std::chrono::steady_clock::now();
-		Session.BuildWorld(World);
+		WorldThread.Wait();
 		const auto Built = std::chrono::steady_clock::now();
+		GBuildUsec = WorldUsec;
+		GHandUsec = std::chrono::duration_cast<std::chrono::microseconds>(Built - From).count();
 		GSendUsec = GSurfaces = GVertices = 0;
 		Array Made = FillMesh(mesh, World);
 		GMeshSendUsec = GSendUsec;
 		GMeshSurfaces = GSurfaces;
 		GMeshVertices = GVertices;
-		GBuildUsec = std::chrono::duration_cast<std::chrono::microseconds>(Built - From).count();
 		GMeshUsec = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - Built).count();
+		return Made;
+	}
+
+	Array XenoCore::fill_world(const Ref<ArrayMesh>& mesh)
+	{
+		const auto From = std::chrono::steady_clock::now();
+		if (bWorldThread)
+		{
+			start_world();
+		}
+		else
+		{
+			Game().BuildWorld(World);
+			WorldUsec = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - From).count();
+		}
+		Array Made = take_world(mesh);
+		if (bWorldThread)
+		{
+			// The whole wait was the build's, but for the hand-over.
+			GHandUsec = std::max<int64_t>(0, GHandUsec - WorldUsec);
+		}
 		return Made;
 	}
 
 	Array XenoCore::fill_screen(const Ref<ArrayMesh>& mesh)
 	{
-		Session.BuildScreen(Screen);
+		Game().BuildScreen(Screen);
 		return FillMesh(mesh, Screen);
 	}
 
 	Array XenoCore::fill_flat(const Array& meshes)
 	{
-		Session.BuildScreen(Screen);
+		Game().BuildScreen(Screen);
 		Array Made;
 		Array Meshes = meshes;
 		int64_t Next = 0;
@@ -960,7 +1014,7 @@ namespace godot
 			{
 				continue;
 			}
-			const std::vector<std::pair<std::size_t, std::size_t>> Pieces = FlatPieces(Surface, !Surface.Texture.empty() && Session.TexelKindsMixed(Surface.Texture));
+			const std::vector<std::pair<std::size_t, std::size_t>> Pieces = FlatPieces(Surface, !Surface.Texture.empty() && Game().TexelKindsMixed(Surface.Texture));
 			for (const auto& [First, End] : Pieces)
 			{
 				if (Next >= Meshes.size())
@@ -989,25 +1043,25 @@ namespace godot
 
 	Transform3D XenoCore::view_transform() const
 	{
-		const std::array<float, 12> M = Session.ViewTransform();
+		const std::array<float, 12> M = Game().ViewTransform();
 		const Basis Rows(M[0], M[1], M[2], M[3], M[4], M[5], M[6], M[7], M[8]);
 		return Transform3D(Rows, Vector3(M[9], M[10], M[11]));
 	}
 
 	String XenoCore::power_on()
 	{
-		return ToGodot(Session.PowerOn());
+		return ToGodot(Game().PowerOn());
 	}
 
 	PackedByteArray XenoCore::vram_of(int source)
 	{
 		PackedByteArray Out;
-		const uint16_t* Units = Session.VramOf(source);
+		const uint16_t* Units = Game().VramOf(source);
 		if (Units == nullptr)
 		{
 			return Out;
 		}
-		const int64_t Bytes = 1024LL * Session.VramRows() * 2;
+		const int64_t Bytes = 1024LL * Game().VramRows() * 2;
 		Out.resize(Bytes);
 		std::memcpy(Out.ptrw(), Units, static_cast<std::size_t>(Bytes));
 		return Out;
@@ -1015,14 +1069,14 @@ namespace godot
 
 	int64_t XenoCore::vram_stamp(int source) const
 	{
-		return static_cast<int64_t>(Session.VramStamp(source));
+		return static_cast<int64_t>(Game().VramStamp(source));
 	}
 
 	Ref<Image> XenoCore::movie_image() const
 	{
 		std::vector<uint8_t> Rgba;
 		int Width = 0, Height = 0;
-		if (!Session.MovieImage(Rgba, Width, Height))
+		if (!Game().MovieImage(Rgba, Width, Height))
 		{
 			return Ref<Image>();
 		}
@@ -1036,7 +1090,7 @@ namespace godot
 	{
 		std::vector<uint8_t> Rgba;
 		int Width = 0, Height = 0;
-		if (!Session.MovieSubtitleImage(Rgba, Width, Height))
+		if (!Game().MovieSubtitleImage(Rgba, Width, Height))
 		{
 			return Ref<Image>();
 		}
@@ -1053,7 +1107,7 @@ namespace godot
 		Picture->convert(Image::FORMAT_RGBA8);
 		PackedByteArray Data = Picture->get_data();
 		const int Width = Picture->get_width(), Height = Picture->get_height();
-		Session.SetScreenPicture(taken, Data.ptr(), Width, Height);
+		Game().SetScreenPicture(taken, Data.ptr(), Width, Height);
 		// Opaque, its black pixels let through: as the PS1 skips a texel of 0.
 		uint8_t* Pixels = Data.ptrw();
 		for (int64_t Pixel = 0; Pixel < static_cast<int64_t>(Width) * Height; ++Pixel)
@@ -1066,23 +1120,23 @@ namespace godot
 
 	void XenoCore::set_lazy_textures(bool lazy)
 	{
-		Session.SetLazyTextures(lazy);
+		Game().SetLazyTextures(lazy);
 	}
 
 	void XenoCore::forget_texture(const String& key)
 	{
-		Session.ForgetTexture(key.utf8().get_data());
+		Game().ForgetTexture(key.utf8().get_data());
 	}
 
 	void XenoCore::mark_texture_ready(const String& key)
 	{
-		Session.MarkTextureReady(key.utf8().get_data());
+		Game().MarkTextureReady(key.utf8().get_data());
 	}
 
 	PackedStringArray XenoCore::wanted_textures()
 	{
 		PackedStringArray Out;
-		for (const std::string& Key : Session.TakeWantedTextures())
+		for (const std::string& Key : Game().TakeWantedTextures())
 		{
 			Out.push_back(ToGodot(Key));
 		}
@@ -1092,7 +1146,7 @@ namespace godot
 	PackedStringArray XenoCore::prefetch_textures()
 	{
 		PackedStringArray Out;
-		for (const std::string& Key : Session.TakePrefetchTextures())
+		for (const std::string& Key : Game().TakePrefetchTextures())
 		{
 			Out.push_back(ToGodot(Key));
 		}
@@ -1101,7 +1155,7 @@ namespace godot
 
 	bool XenoCore::page_current(const String& key)
 	{
-		return Session.PageCurrent(key.utf8().get_data());
+		return Game().PageCurrent(key.utf8().get_data());
 	}
 
 	int XenoCore::texture_job(const String& key)
@@ -1113,8 +1167,8 @@ namespace godot
 		if (Job.bPage)
 		{
 			// What the page needs from VRAM and the pack is taken now, on the game's thread; the rest needs nothing of the game.
-			Job.Page = Session.PageJob(Key);
-			Job.bCompress = Session.PageChangesOften(Key);
+			Job.Page = Game().PageJob(Key);
+			Job.bCompress = Game().PageChangesOften(Key);
 		}
 		const std::lock_guard<std::mutex> Lock(JobLock);
 		const int Id = NextJob++;
@@ -1300,6 +1354,10 @@ namespace godot
 		ClassDB::bind_method(D_METHOD("vram"), &XenoCore::vram);
 		ClassDB::bind_method(D_METHOD("vram_rows"), &XenoCore::vram_rows);
 		ClassDB::bind_method(D_METHOD("fill_world", "mesh"), &XenoCore::fill_world);
+		ClassDB::bind_method(D_METHOD("set_world_thread", "on"), &XenoCore::set_world_thread);
+		ClassDB::bind_method(D_METHOD("start_world"), &XenoCore::start_world);
+		ClassDB::bind_method(D_METHOD("world_built"), &XenoCore::world_built);
+		ClassDB::bind_method(D_METHOD("take_world", "mesh"), &XenoCore::take_world);
 		ClassDB::bind_method(D_METHOD("fill_screen", "mesh"), &XenoCore::fill_screen);
 		ClassDB::bind_method(D_METHOD("fill_flat", "meshes"), &XenoCore::fill_flat);
 		ClassDB::bind_method(D_METHOD("view_transform"), &XenoCore::view_transform);

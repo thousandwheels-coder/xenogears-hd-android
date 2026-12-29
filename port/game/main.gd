@@ -42,7 +42,7 @@ extends Node3D
 ##   pack: how dark; 1 black as the game's, the default)  pixelsmooth=0 (a sprite's pieces without a pack picture in square
 ##   texels, as before; default: their steps as slopes)  shadow_size= shadow_filter= shadow_blur= shadow_splits=
 ##   shadow_distance= (the sun's shadow map, Godot's defaults and 40)
-##   compass=<0..1> compass_cluts=x:y:depth,... (the field's compass pushed to the window's right edge on a wide screen; 0 in place)
+##   compass=<0..1> compass_cluts=x:y:depth,... (the field's compass and the world map's small map pushed to the window's right edge on a wide screen; 0 in place)
 ##   hdwait=1 (the frame waits for the pack's pictures it draws), soundlead=<N> (the sound's lead: 3 on Android, else 1)
 ##   Android (touch screen): touch=auto|1|0, touch_alpha=, touch_size=, touch_haptic=<ms>, touch_safe=1 (touch_pad.gd); the
 ##   words of XenogearsHD/args.txt on the phone are taken as if they followed Play.cmd
@@ -345,6 +345,43 @@ var perf_game := 0
 var perf_picture := 0
 var perf_textures := 0
 var perf_worst := 0
+## The longest game step and the longest picture build since the counter's last line (the averages hide them).
+var perf_worst_game := 0
+var perf_worst_picture := 0
+## Where that longest build's time went, for the counter.
+var perf_worst_detail := ""
+## The scenery's own thread (set_world_thread): used, and the longest hand-over.
+var perf_world_thread := false
+var perf_worst_hand := 0
+## Pictures of the game shown (one a game frame drawn, however many times the engine draws it again), the last one's
+## time and the longest wait between two: the counter's measure of the scenery's thread (_scenery_line), over 3 seconds.
+var shown_pictures := 0
+var shown_last := 0
+var shown_gap := 0
+var shown_since := 0
+var shown_text := ""
+## The counter's lines on the scenery's thread: only where async_world is given in args.txt.
+var perf_scenery := false
+## The scenery built beside the rendered frames (async_world=2). It is started right after the game's frame, the session
+## standing still meanwhile, and shown with all that goes with it (the 2D layer, VRAM, the camera) once it is built.
+## Only on the plain field and where it is worth it (_can_defer); elsewhere all is done at once, as before.
+var world_async := false
+var world_pending := false
+## The build under way is the second, with the pack's pictures the first asked for.
+var world_again := false
+## Rendered frames since the build began, and how many are left between the two so that the pace is even: 1, or 2 where
+## the builds take longer than one.
+var world_waited := 0
+var world_lag := 1
+var world_early := 0
+## Whether the picture takes long enough to be worth it, and for how many frames it has not.
+var world_heavy := false
+var world_light := 0
+const WORLD_HEAVY_USEC := 7000
+const WORLD_LIGHT_USEC := 5000
+const WORLD_STEADY := 30
+## Pictures uploaded while the world was being built: the bridge is told once it is.
+var world_ready_later: Array[String] = []
 var perf_frames := 0
 ## Parts of the picture's time: the scenery built and handed to the engine, the 2D layer, the game's state read.
 var perf_world := 0
@@ -452,6 +489,9 @@ var compass_edge := 1.0
 ## (0:251:1), its shadow (256:242:0), the letters N/E/S/O and the needle (256:245:0, F6 report on map 35). 8 at most.
 var compass_cluts := PackedFloat32Array()
 var compass_count := 0
+## The top left corner the field's compass and the world map's small map go to while the touch pad is in use: left and top in
+## heights of the window, the small map's size against the game's (z 0: not there, both at the right edge). See _place_corner.
+var corner := Vector3.ZERO
 ## The characters' sprites are drawn 3 % nearer the camera than where they stand (xeno_session.cpp, BuildWorld: Nearer =
 ## 0.97), so the floor never covers their lower rows; on screen nothing moves, but in 3D their feet float in front of the
 ## floor and the sun's shadow of them starts beside the feet. In the sun's shadow pass the sprites' pieces (the only
@@ -771,6 +811,8 @@ var bridge_view := false
 var mouse_camera := false
 ## The sticks' zoom the other way round (Controls tab): pushed up nearer. The wheel stays as it is.
 var invert_zoom := false
+## Touch pad: no L1 / R1 while exploring with the camera stick, which does their work there (_exploring; F1 > Controls).
+var hide_shoulders := false
 var view_level := VIEW_LEVEL_DEFAULT
 var view_turn := 0.0
 var view_zoom := 0.0
@@ -925,6 +967,7 @@ const UI_EN := {
 	"Наклон левого стика, с которого он нажимает стрелку (меньше — герой трогается от лёгкого наклона).": "How far the left stick is pushed before it holds a direction (lower: the hero starts at a lighter push).",
 	"Камера мышью и правым стиком": "Camera with the mouse and the right stick",
 	"Инвертировать зум стиком": "Invert stick zoom",
+	"Скрыть сенсорные L1 / R1 при исследовании (камера на стике)": "Hide touch L1 / R1 while exploring (camera on the stick)",
 	"Правая кнопка мыши зажата — поворот, колесо — ближе и дальше, средняя кнопка — вид как был; правый стик — поворот и приближение, R3 — вид как был. На поле и на карте мира, пока герой в ваших руках (в бою, в меню и в роликах — вид самой игры). Стрелки поворачиваются вместе с видом.": "Right mouse button held: turn; the wheel: nearer and farther; the middle button: the view back; the right stick turns and zooms, R3 puts the view back. On the field and the world map while the hero is in your hands (battles, menus and movies keep the game's own view). The directions turn with the view.",
 	"Чувствительность камеры:": "Camera sensitivity:",
 	"Всё по умолчанию": "Everything to defaults",
@@ -958,6 +1001,12 @@ func _ready() -> void:
 	# Android: no command line; the folder XenogearsHD in the phone's storage plays the part of the mod folder (_android_args).
 	if ON_ANDROID and not _android_args(args):
 		return
+	# The scenery's thread. async_world=0: none, built on the main thread (the default); 1: its own thread, waited for;
+	# 2: its own thread, shown a rendered frame or two later (_start_world). Off on phones: measured on a Poco F6 in a town
+	# (29.12.2026), more pictures standing still (23 to 29 a second) but deeper drops running and at a map's entrance.
+	# Given in args.txt, 0 included, the FPS counter tells more (_scenery_line).
+	_set_async_world(int(args.get("async_world", "0")))
+	perf_scenery = args.has("async_world")
 	unattended = args.has("script") or args.has("script_file") or args.has("shot") or args.has("quit_after") or args.has("story_shots")
 	# Every relative location on the command line is under one root: root=<folder>, by default the xeno_port folder (the
 	# development tree); the mod folder's batch gives its own (games, pack, saves, states, alias_index, movies under it).
@@ -1568,6 +1617,8 @@ func _process(delta: float) -> void:
 			get_tree().quit()
 			return
 	if cheat_open:
+		if world_pending:
+			_finish_world(true)
 		# The cheat panel is open: the game stands (no frames, no sound made, the clock lets no time through: the playback
 		# is paused and goes on from where it stood when the panel closes); only the pictures go on loading.
 		_sync_movie(true)
@@ -1582,6 +1633,22 @@ func _process(delta: float) -> void:
 	# Real time brings vertical blanks as Weltall's game screen counts them (FTickClock: after a stall at most 4 at once,
 	# the rest dropped); a frame runs once it has its vertical blanks (GameLoopScreen.cpp, FGameLoopScreen::Update).
 	vblanks_due += core.vblanks_due(delta)
+	var before := _perf_parts()
+	var perf_shown := Time.get_ticks_usec()
+	if world_pending:
+		world_waited += 1
+		var built: bool = core.world_built()
+		if world_waited == 1:
+			world_early = world_early + 1 if built else 0
+			if world_early >= WORLD_STEADY:
+				world_lag = 1
+		if not built and world_waited >= world_lag:
+			world_lag = 2
+		# A game frame is due: the picture before it is shown first, waited for if need be.
+		var due: bool = vblanks_due >= core.vblanks_per_frame()
+		if due or (built and world_waited >= world_lag):
+			_finish_world(due)
+			_perf_picture(perf_shown, before)
 	_feed_view(delta)
 	var pace := core.game_pace()
 	var runs := core.program_runs()
@@ -1600,8 +1667,16 @@ func _process(delta: float) -> void:
 	var perf_stepped := Time.get_ticks_usec()
 	perf_game += perf_stepped - perf_from
 	if stepped:
-		_refresh()
-	perf_picture += Time.get_ticks_usec() - perf_stepped
+		before = _perf_parts()
+		if is_processing() and _can_defer():
+			_start_world()
+		else:
+			_refresh()
+			if Time.get_ticks_usec() - perf_stepped > WORLD_HEAVY_USEC:
+				world_heavy = true
+				world_light = 0
+		_perf_picture(perf_stepped, before)
+	perf_worst_game = maxi(perf_worst_game, perf_stepped - perf_from)
 	_feed_sound()
 	last_build_usec = Time.get_ticks_usec() - now
 	# Pictures loaded meanwhile go up to the GPU within the frame's budget; the next build draws them.
@@ -2145,9 +2220,11 @@ func _only_failed_waiting() -> bool:
 ## frame's budget lasts (at least one), and the bridge is told they are ready. A page built for a scene before the current
 ## one is dropped.
 func _pump_textures(budget_usec: int, frame_started: int = -1) -> void:
-	for key in core.wanted_textures():
-		_start_picture(key)
-	_pump_prefetch()
+	# While the scenery is being built nothing is asked of the bridge; the pictures already loading go on up.
+	if not world_pending:
+		for key in core.wanted_textures():
+			_start_picture(key)
+		_pump_prefetch()
 	last_upload_usec = 0
 	if loading.is_empty():
 		return
@@ -2180,7 +2257,10 @@ func _pump_textures(budget_usec: int, frame_started: int = -1) -> void:
 			continue
 		if not _keep_picture(key, image):
 			continue
-		core.mark_texture_ready(key)
+		if world_pending:
+			world_ready_later.append(key)
+		else:
+			core.mark_texture_ready(key)
 		_note_ready(key)
 		# Loaded ahead of need: counted as this scene's, so it is dropped like the others if it is never drawn.
 		if ahead:
@@ -2457,13 +2537,126 @@ func _review_note(info: Dictionary) -> void:
 	_show_note(_t("Бой %d из %d (%s). Пробел — следующий, F6 — отчёт") % [record + 1, int(info.get("tour_records", 0)), String(info.get("tour_where", ""))])
 
 
+## The game's frame shown, all at once.
 func _refresh() -> void:
+	if world_pending:
+		# Another frame than the one being built (a state loaded, an option changed): that one is never shown.
+		_tell_ready_later()
+		world_pending = false
+	_refresh_start()
+	var started := Time.get_ticks_usec()
+	var surfaces := core.fill_world(world_mesh)
+	perf_world += Time.get_ticks_usec() - started
+	_log_hd(0, 0, 0)
+	if hd_sync:
+		# The pack's own pictures this frame asked for, loaded now; the frame built again with them.
+		var loaded_before := hd_sync_loaded
+		var sync_started := Time.get_ticks_usec()
+		if _load_pictures_now():
+			surfaces = core.fill_world(world_mesh)
+			_log_hd(1, hd_sync_loaded - loaded_before, Time.get_ticks_usec() - sync_started)
+	_refresh_show(surfaces, started)
+
+
+## Whether this game frame's scenery may be shown later than the frame: the plain field, nothing changing over (a door, a
+## movie, a menu, a battle, a picture of the screen taken), and a picture that takes long.
+func _can_defer() -> bool:
+	if not world_async or not world_heavy:
+		return false
+	var info := core.info()
+	return info.get("field", false) and int(info.get("screen", -1)) == 1 and not info.get("battle", false) \
+		and info.get("scene_drawn", false) and not info.get("cover", false) and int(info.get("cover_taken", 0)) == cover_taken \
+		and int(info.get("movie_number", -1)) < 0 and int(info.get("menu_mode", -1)) < 0 and hold_left == 0 \
+		and _place_of(info) == last_place and int(info.get("map_loads", -1)) == page_loads
+
+
+## The scenery's thread chosen (async_world): 0, 1 or 2.
+func _set_async_world(level: int) -> void:
+	if not core.has_method("start_world"):
+		return
+	if world_pending:
+		_finish_world(true)
+	core.set_world_thread(level > 0)
+	world_async = level >= 2
+	world_heavy = false
+	world_light = 0
+	world_lag = 1
+	world_early = 0
+
+
+func _start_world() -> void:
+	_refresh_start()
+	world_pending = true
+	world_again = false
+	world_waited = 0
+	core.start_world()
+
+
+## The scenery started by _start_world shown, with the rest of its frame. Pictures of the pack it asked for are loaded
+## first, and it is built again with them: shown then on a later rendered frame, unless it must be now.
+func _finish_world(now: bool) -> void:
+	var started := Time.get_ticks_usec()
+	_tell_ready_later()
+	if hd_sync and not world_again:
+		if _load_pictures_now():
+			world_again = true
+			core.start_world()
+			if not now:
+				return
+	world_pending = false
+	var at := Time.get_ticks_usec()
+	var surfaces: Array = core.take_world(world_mesh)
+	perf_world += Time.get_ticks_usec() - at
+	var built_usec := int(core.info().get("build_usec", 0))
+	_refresh_show(surfaces, started)
+	world_light = world_light + 1 if built_usec + Time.get_ticks_usec() - started < WORLD_LIGHT_USEC else 0
+	if world_light >= WORLD_STEADY:
+		world_heavy = false
+
+
+## The pictures uploaded while the scenery was being built. A page of the scene before is not told: the bridge has
+## forgotten that scene's, and _refresh_show is about to drop them.
+func _tell_ready_later() -> void:
+	if world_ready_later.is_empty():
+		return
+	var loads := int(core.info().get("map_loads", -1))
+	for key in world_ready_later:
+		if textures.has(key) and not (key.begins_with("page:") and loads != page_loads):
+			core.mark_texture_ready(key)
+	world_ready_later.clear()
+
+
+func _place_of(info: Dictionary) -> String:
+	return "%d/%d/%d" % [info.get("program", -1), info.get("map", -1), info.get("screen", -1)]
+
+
+## For the counter: the picture's parts so far, and a picture's time since began with its parts since before.
+func _perf_parts() -> Array:
+	return [perf_world, perf_build, perf_mesh, perf_send, perf_flat, perf_info, hd_sync_loaded]
+
+
+func _perf_picture(began: int, before: Array) -> void:
+	var took := Time.get_ticks_usec() - began
+	perf_picture += took
+	if took <= perf_worst_picture:
+		return
+	perf_worst_picture = took
+	# The rest: the pack's pictures loaded on this frame, the world built again with them, the materials.
+	perf_worst_detail = "scenery %.0f (build %.0f, mesh %.0f, send %.0f) 2D %.0f info %.0f rest %.0f | HD loaded %d" % [
+		(perf_world - before[0]) / 1000.0, (perf_build - before[1]) / 1000.0, (perf_mesh - before[2]) / 1000.0,
+		(perf_send - before[3]) / 1000.0, (perf_flat - before[4]) / 1000.0, (perf_info - before[5]) / 1000.0,
+		(took - (perf_world - before[0]) - (perf_flat - before[4]) - (perf_info - before[5])) / 1000.0,
+		hd_sync_loaded - before[6]]
+
+
+## What comes before the scenery is built: the pictures of the screen and the movie, the ones no longer needed dropped.
+func _refresh_start() -> void:
 	var perf_at := Time.get_ticks_usec()
 	var info := core.info()
 	perf_info += Time.get_ticks_usec() - perf_at
 	if review:
 		_review_note(info)
-	var place := "%d/%d/%d" % [info.get("program", -1), info.get("map", -1), info.get("screen", -1)]
+	var place := _place_of(info)
 	if place != last_place:
 		# Where the game is (program, map, screen) whenever it changes, with the game frame and the live run's time.
 		last_place = place
@@ -2479,27 +2672,26 @@ func _refresh() -> void:
 			print("xeno: kinds ", kinds)
 	_follow_pictures(info)
 	_trim_pictures()
-	var started := Time.get_ticks_usec()
+
+
+## What goes with the scenery just built, on the same rendered frame: its materials, the light, the 2D layer, VRAM, the
+## camera.
+func _refresh_show(surfaces: Array, started: int) -> void:
+	var perf_at := Time.get_ticks_usec()
+	var info := core.info()
 	# A battle is drawn as the PS1 draws it: unlit, in its frame's drawing order (the bridge says so, info.unlit).
 	var unlit: bool = info.get("unlit", false)
 	sun.visible = lit and not unlit
 	environment.ssao_enabled = lit and not unlit and light_quality == 0
-	perf_at = Time.get_ticks_usec()
-	var surfaces := core.fill_world(world_mesh)
-	perf_world += Time.get_ticks_usec() - perf_at
-	_log_hd(0, 0, 0)
-	if hd_sync:
-		# The pack's own pictures this frame asked for, loaded now; the frame built again with them.
-		var loaded_before := hd_sync_loaded
-		var sync_started := Time.get_ticks_usec()
-		if _load_pictures_now():
-			surfaces = core.fill_world(world_mesh)
-			_log_hd(1, hd_sync_loaded - loaded_before, Time.get_ticks_usec() - sync_started)
-	perf_at = Time.get_ticks_usec()
-	info = core.info()
 	perf_info += Time.get_ticks_usec() - perf_at
 	perf_build += int(info.get("build_usec", 0))
 	perf_mesh += int(info.get("mesh_usec", 0))
+	if shown_last > 0:
+		shown_gap = maxi(shown_gap, perf_at - shown_last)
+	shown_last = perf_at
+	shown_pictures += 1
+	perf_world_thread = info.get("world_thread", false)
+	perf_worst_hand = maxi(perf_worst_hand, int(info.get("hand_usec", 0)))
 	var stages: PackedInt64Array = info.get("stage_usec", PackedInt64Array())
 	for stage in mini(stages.size(), perf_stages.size()):
 		perf_stages[stage] += stages[stage]
@@ -2593,6 +2785,7 @@ func _refresh() -> void:
 		for key in materials.keys():
 			if String(key).begins_with("flat|"):
 				materials[key].set_shader_parameter("screen", Vector2(screen_size))
+	_place_corner(info)
 	_show_flat(runs)
 	# Each VRAM the surfaces sample, sent again only when it has changed.
 	for source in VRAM_SOURCES:
@@ -2613,6 +2806,30 @@ func _refresh() -> void:
 		# A frame without a view (a map change's, a movie's: its matrix is zero) leaves the sun where it was.
 		if not travels.is_zero_approx() and not up.is_zero_approx() and not travels.cross(up).is_zero_approx():
 			sun.basis = Basis.looking_at(travels, up)
+
+
+## The place of the field's compass and the world map's small map: at the top left, above L1, while the touch pad is in use
+## (its buttons lie where the game puts them); else at the right edge. Without L1 the small map is larger.
+func _place_corner(info: Dictionary) -> void:
+	var place := Vector3.ZERO
+	if touch_pad != null:
+		touch_pad.shoulders = not (hide_shoulders and mouse_camera and bridge_view and _exploring(info))
+	if touch_pad != null and touch_pad.in_use():
+		place = touch_pad.free_corner(96.0 / 216.0)
+	if place == corner:
+		return
+	corner = place
+	for key in materials.keys():
+		if String(key).begins_with("flat|"):
+			materials[key].set_shader_parameter("corner", corner)
+
+
+## Whether L1 and R1 do nothing but turn the camera: on the field, and on the world map on foot or in the gears. Elsewhere
+## they turn a menu's pages, or bank the flying ship.
+func _exploring(info: Dictionary) -> bool:
+	if info.get("battle", false) or int(info.get("menu_mode", -1)) >= 0 or int(info.get("movie_number", -1)) >= 0:
+		return false
+	return info.get("field", false) or (info.get("world_map", false) and int(info.get("travel_mode", 0)) in [1, 2])
 
 
 ## The field's screen wave as Weltall's renderer draws it (Rendering/FieldSceneRendering.cpp, the wave pass): the scene
@@ -4131,6 +4348,9 @@ func _feed_view(delta: float) -> void:
 				view_zoom += push * VIEW_ZOOM_PER_SECOND * delta * (-1.0 if invert_zoom else 1.0)
 	if view_turn == 0.0 and view_zoom == 0.0 and not view_reset:
 		return
+	# The scenery is being built: the camera's moves wait (view_turn, view_zoom), the game takes them with its next frame.
+	if world_pending:
+		return
 	var screen := int(core.info().get("screen", 0))
 	# EScreenKind: 1 the field, 7 the world map.
 	if screen == 1 or screen == 7:
@@ -4338,6 +4558,7 @@ func _load_controls() -> void:
 	stick_dead_zone = clampf(float(kept.get_value("controls", "dead_zone", STICK_DEAD_ZONE)), 0.2, 0.9)
 	mouse_camera = bool(kept.get_value("controls", "mouse_camera", false))
 	invert_zoom = bool(kept.get_value("controls", "invert_zoom", false))
+	hide_shoulders = bool(kept.get_value("controls", "hide_shoulders", false))
 	view_level = clampi(int(kept.get_value("controls", "sensitivity", VIEW_LEVEL_DEFAULT)), 1, 10)
 	print("xeno: controls %s; mouse camera %s (sensitivity %d)" % [_controls_line(), "on" if mouse_camera else "off", view_level])
 
@@ -4357,6 +4578,7 @@ func _save_controls() -> void:
 	settings.set_value("controls", "dead_zone", stick_dead_zone)
 	settings.set_value("controls", "mouse_camera", mouse_camera)
 	settings.set_value("controls", "invert_zoom", invert_zoom)
+	settings.set_value("controls", "hide_shoulders", hide_shoulders)
 	settings.set_value("controls", "sensitivity", view_level)
 	var error := settings.save(SETTINGS_FILE)
 	controls_from = SETTINGS_FILE
@@ -4453,6 +4675,7 @@ func _flat_material(blend: int, texture: String, run: int, vram_source: int, par
 	material.set_shader_parameter("compass_edge", compass_edge)
 	material.set_shader_parameter("compass_cluts", compass_cluts)
 	material.set_shader_parameter("compass_count", compass_count)
+	material.set_shader_parameter("corner", corner)
 	if source == "hd":
 		material.set_shader_parameter("hd", _texture(texture))
 		material.set_shader_parameter("alpha_any", texture.ends_with(".bc7") or texture.ends_with(".png") or texture.ends_with(".webp"))
@@ -4590,6 +4813,9 @@ uniform float compass_edge = 0.0;
 // The compass's pieces by CLUT: x, y, depth (-1 any) each (compass_cluts).
 uniform vec4 compass_cluts[8];
 uniform int compass_count = 0;
+// The world map's small map and the field's compass at the top left, clear of the touch pad (left, top in window heights,
+// the small map's size; size 0: not there).
+uniform vec3 corner = vec3(0.0);
 
 void vertex() {
 	// CUSTOM0 packs C0 and C1 (xeno_core.cpp, AddFlatSurface): page x + 1024 page y, clut x + 1024 clut y,
@@ -4605,11 +4831,11 @@ void vertex() {
 	// height and centred, or spread across its whole width for what spans the display.
 	vec2 size = 2.0 / abs(vec2(SCREEN_MATRIX[0][0], SCREEN_MATRIX[1][1]));
 	float scale = size.y / screen.y;
-	vec2 at = clut.z > 0.5 ? vec2(VERTEX.x / screen.x * size.x, VERTEX.y * scale) : vec2(size.x * 0.5 + (VERTEX.x - screen.x * 0.5) * scale, VERTEX.y * scale);
+	vec2 at = clut.z > 0.5 && clut.z < 1.5 ? vec2(VERTEX.x / screen.x * size.x, VERTEX.y * scale) : vec2(size.x * 0.5 + (VERTEX.x - screen.x * 0.5) * scale, VERTEX.y * scale);
 	// The compass's pieces (sprites/ai/redraw/gaps_1115/compass_frame.py): the dial, CLUT (0, 251) at depth 1; its
 	// shadow, CLUT (256, 242) at depth 0. Shifted right by the side band (all of it at compass_edge 1), unclipped.
 	bool compass = false;
-	if (compass_edge > 0.0 && clut.z < 0.5 && VERTEX.x > screen.x * 0.5) {
+	if ((compass_edge > 0.0 || corner.z > 0.0) && clut.z < 0.5 && VERTEX.x > screen.x * 0.5) {
 		for (int i = 0; i < 8; i++) {
 			if (i >= compass_count) {
 				break;
@@ -4620,7 +4846,17 @@ void vertex() {
 			}
 		}
 	}
-	if (compass) {
+	// So is the world map's small map (the bridge's Spans 2: its picture, dots and arrow together), or it goes to the corner:
+	// its corner is (208, 120) on the map's 320 x 216 screen, fitted to the menu's 224 lines under a menu.
+	bool small = clut.z > 1.5;
+	if (small && corner.z > 0.0) {
+		float lines = screen.y / 216.0;
+		at = corner.xy * size.y + (VERTEX.xy - vec2(160.0 + 48.0 * lines, 120.0 * lines)) * scale * corner.z;
+	} else if (compass && corner.z > 0.0) {
+		// The compass turns about (266, 166) of 320 x 224, 50 pixels across at most and up to 40 above, 48 below as the
+		// camera looks down: 88 lines, a little smaller than the game's to stand above L1, and the same without it.
+		at = corner.xy * size.y + (VERTEX.xy - vec2(216.0, 126.0)) * scale * min(0.94, corner.z * 1.13);
+	} else if (compass || (small && compass_edge > 0.0)) {
 		at.x += max(size.x - screen.x * scale, 0.0) * 0.5 * compass_edge;
 	}
 	area_px = (area.z > area.x && clut.z < 0.5 && !compass)
@@ -5337,6 +5573,7 @@ func _build_controls_tab(tabs: TabContainer) -> void:
 		stick_dead_zone = STICK_DEAD_ZONE
 		mouse_camera = false
 		invert_zoom = false
+		hide_shoulders = false
 		view_dragging = false
 		view_level = VIEW_LEVEL_DEFAULT
 		_save_controls()
@@ -5366,6 +5603,8 @@ func _build_controls_tab(tabs: TabContainer) -> void:
 	camera_switch.toggled.connect(func(on: bool):
 		mouse_camera = on
 		view_dragging = false
+		if cheat_ui.has("hide_shoulders"):
+			cheat_ui.hide_shoulders.disabled = not on
 		_save_controls())
 	side.add_child(camera_switch)
 	cheat_ui.mouse_camera = camera_switch
@@ -5376,6 +5615,16 @@ func _build_controls_tab(tabs: TabContainer) -> void:
 		_save_controls())
 	side.add_child(invert)
 	cheat_ui.invert_zoom = invert
+	if ON_ANDROID or DisplayServer.is_touchscreen_available():
+		var shoulders := CheckButton.new()
+		_ui_text(shoulders, "Скрыть сенсорные L1 / R1 при исследовании (камера на стике)")
+		shoulders.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		shoulders.custom_minimum_size.x = 520
+		shoulders.toggled.connect(func(on: bool):
+			hide_shoulders = on
+			_save_controls())
+		side.add_child(shoulders)
+		cheat_ui.hide_shoulders = shoulders
 	cheat_ui.sensitivity = _controls_slider(side, "Чувствительность камеры:", 1, 10, 1, func(value: float):
 		view_level = int(value)
 		_save_controls())
@@ -5434,6 +5683,9 @@ func _fill_controls() -> void:
 	cheat_ui.analog.set_pressed_no_signal(analog_move)
 	cheat_ui.mouse_camera.set_pressed_no_signal(mouse_camera)
 	cheat_ui.invert_zoom.set_pressed_no_signal(invert_zoom)
+	if cheat_ui.has("hide_shoulders"):
+		cheat_ui.hide_shoulders.set_pressed_no_signal(hide_shoulders)
+		cheat_ui.hide_shoulders.disabled = not mouse_camera
 	for entry in [[cheat_ui.dead_zone, stick_dead_zone], [cheat_ui.sensitivity, view_level]]:
 		var slider: HSlider = entry[0]
 		slider.set_value_no_signal(entry[1])
@@ -5884,6 +6136,23 @@ func _build_touch_pad(args: Dictionary) -> void:
 	pad_layer.add_child(touch_pad)
 
 
+## The counter's lines on the scenery's thread. The frames a second say nothing of it: with the scenery built beside, the
+## engine draws the same picture of the game again while the next is made. So the game's new pictures are counted.
+func _scenery_line() -> String:
+	var now := Time.get_ticks_usec()
+	if shown_since == 0 or now - shown_since >= 3000000:
+		if shown_since > 0:
+			shown_text = "new pictures %.1f/s, longest wait %.0f ms" % [shown_pictures * 1e6 / (now - shown_since), shown_gap / 1000.0]
+		shown_since = now
+		shown_pictures = 0
+		shown_gap = 0
+	var thread := "off"
+	if perf_world_thread:
+		thread = "on, " + (("deferred %d" % world_lag) if world_async and world_heavy else "at once")
+	return "\n%s\nscenery thread %s | max: game %.0f picture %.0f all %.0f hand-over %.1f ms\n%s" % [shown_text, thread,
+		perf_worst_game / 1000.0, perf_worst_picture / 1000.0, perf_worst / 1000.0, perf_worst_hand / 1000.0, perf_worst_detail]
+
+
 ## The counter, top right beside the ≡ button, and its entry at the end of the touch menu. Without fps= in args.txt the
 ## choice made in the menu (fps.txt beside args.txt) stands, else off.
 func _build_fps_counter(args: Dictionary) -> void:
@@ -5918,6 +6187,8 @@ func _build_fps_counter(args: Dictionary) -> void:
 		fps_label.text = "%d FPS | CPU %.0f | GPU %.0f" % [
 			int(Engine.get_frames_per_second()), (perf_game + perf_picture + perf_textures) / frames,
 			RenderingServer.viewport_get_measured_render_time_gpu(view)]
+		if perf_scenery:
+			fps_label.text += _scenery_line()
 		perf_lay_ways.fill(0)
 		perf_lay_changed = 0
 		perf_stages.fill(0)
@@ -5931,6 +6202,10 @@ func _build_fps_counter(args: Dictionary) -> void:
 		perf_picture = 0
 		perf_textures = 0
 		perf_worst = 0
+		perf_worst_game = 0
+		perf_worst_picture = 0
+		perf_worst_detail = ""
+		perf_worst_hand = 0
 		perf_frames = 0)
 	touch_layer.add_child(timer)
 	var button := Button.new()

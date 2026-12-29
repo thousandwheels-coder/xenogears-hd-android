@@ -4936,7 +4936,7 @@ namespace Xeno
 				}
 				Look.Flags = (Primitive.bModulate ? 0.0f : FlagRaw) + (bSemi ? FlagSemi : 0.0f)
 					+ (Primitive.Blend == EDrawBlend::SemiTransparentAll ? FlagSemiAll : 0.0f);
-				Look.Spans = Primitive.bSpansDisplay || bListSpans ? 1.0f : 0.0f;
+				Look.Spans = Primitive.bSpansDisplay || bListSpans ? 1.0f : bListAtEdge ? 2.0f : 0.0f;
 				// A list of a screen with other lines than the layer's (the world map's 216 under a menu's 224, a card's 224 over
 				// the world map's 216): each screen is fitted to the display's height, centred, so its pixels scale about the
 				// middle column (ListScale = the layer's lines over the list's). A list whose screen counts more columns across
@@ -9078,7 +9078,9 @@ namespace Xeno
 		/** The frame's 2D lists: the minimap and the windows in the screen's place, then its fade over the scene's rows. */
 		void PushMapLayers(FCollector& Into, const FVram& Vram, const FWorldMapFrame& Frame)
 		{
+			bListAtEdge = true;
 			PushDrawList(Into, Vram, Frame.Minimap);
+			bListAtEdge = false;
 			PushDrawList(Into, Vram, Frame.Windows);
 			bListSpans = true;
 			PushDrawList(Into, Vram, Frame.Screen);
@@ -9086,6 +9088,8 @@ namespace Xeno
 		}
 		/** The 2D primitives pushed now are drawn across the display's whole width (the world map's fade over the scene's rows). */
 		bool bListSpans = false;
+		/** Those pushed now may go with the display's right edge (the world map's minimap): Spans 2, main.gd's flat shader moves them. */
+		bool bListAtEdge = false;
 		/** The VRAM rectangles the program's texture animations have written since its run began (palettes and tiles). */
 		std::vector<FVramRect> MapAnimated;
 

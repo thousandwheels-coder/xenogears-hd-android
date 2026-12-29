@@ -1,8 +1,8 @@
 extends Control
 ## The PS1 pad on the touch screen: a stick (a ring and a knob that follows the thumb) on the left, the four face buttons on
 ## the right, a smaller camera stick beside them (only while the camera is turned on in F1 > Controls; a double tap on it puts
-## the view back), L1/L2/R1/R2 in the side margins (the game's 4:3 picture leaves them free on a wide phone), Select/Start side by
-## side at the top centre. The game reads the directions as buttons, so the stick gives up / down / left / right (two at once on a diagonal). It draws itself and answers the touches
+## the view back), L1/R1 in the side margins (the game's 4:3 picture leaves them free on a wide phone), GEAR above R1 (L2 and
+## R2 together: what boards and leaves the gears, about all the game asks of them), Select/Start side by side at the top centre. The game reads the directions as buttons, so the stick gives up / down / left / right (two at once on a diagonal). It draws itself and answers the touches
 ## itself (every finger tracked on its own: two thumbs and a third finger on a shoulder button work together); main.gd
 ## reads `take()` once per game step, as it reads the keyboard and the gamepads, so the game cannot tell it from a pad.
 ##
@@ -47,8 +47,22 @@ var font_size := 20
 ## The knob's offset from the ring's centre while a thumb is on the stick.
 var stick := Vector2.ZERO
 var _full := false
+## L1 and R1 shown (main.gd hides them where the camera stick does their work).
+var shoulders := true:
+	set(value):
+		if value == shoulders:
+			return
+		shoulders = value
+		if not value:
+			for index in fingers.keys():
+				if "l1" in fingers[index]["names"] or "r1" in fingers[index]["names"]:
+					fingers.erase(index)
+		_changed()
 ## The window's size as the layout was made for it (the control's own size is not used: under a CanvasLayer it stays 0).
 var view := Vector2.ZERO
+
+## One button on the screen for several of the pad's.
+const COMBINED := {"gear": ["l2", "r2"]}
 
 const FACE_COLORS := {
 	"triangle": Color(0.35, 0.85, 0.65), "circle": Color(0.95, 0.4, 0.4),
@@ -92,6 +106,11 @@ func mode_label() -> String:
 func _wanted() -> bool:
 	if host != null and host.get("cheat_open"):
 		return false
+	return in_use()
+
+
+## Whether the player plays by touch (true too while the F1 panel hides the pad for a moment).
+func in_use() -> bool:
 	match mode:
 		"on":
 			return true
@@ -132,6 +151,18 @@ func _process(_delta: float) -> void:
 			stick = Vector2.ZERO
 			view_stick = Vector2.ZERO
 		queue_redraw()
+
+
+## Where a picture `high` window heights tall fits at the top left, above L1 or, without it, above the stick: its left and
+## top in window heights and its size against the one asked for (larger only without L1, and little).
+func free_corner(high: float) -> Vector3:
+	if view.y <= 0.0 or not boxes.has("l1"):
+		return Vector3.ZERO
+	var l1: Rect2 = boxes["l1"]
+	var top := 0.02
+	var below := l1.position.y if shoulders else dpad_center.y - dpad_radius
+	var room := below / view.y - 0.02 - top
+	return Vector3(l1.position.x / view.y, top, clampf(room / high, 0.4, 1.0 if shoulders else 1.15))
 
 
 # ---------------------------------------------------------------------------------------------------------- geometry
@@ -186,8 +217,8 @@ func _layout() -> void:
 	var small_gap := 0.04 * unit
 	var small_y := 0.03 * h
 	boxes = {
-		"l1": Rect2(left, l1_y, box_w, box_h), "l2": Rect2(left, l2_y, box_w, box_h),
-		"r1": Rect2(right - box_w, l1_y, box_w, box_h), "r2": Rect2(right - box_w, l2_y, box_w, box_h),
+		"l1": Rect2(left, l1_y, box_w, box_h),
+		"r1": Rect2(right - box_w, l1_y, box_w, box_h), "gear": Rect2(right - box_w, l2_y, box_w, box_h),
 		"select": Rect2(w * 0.5 - small_gap * 0.5 - small_w, small_y, small_w, small_h),
 		"start": Rect2(w * 0.5 + small_gap * 0.5, small_y, small_w, small_h),
 	}
@@ -291,6 +322,8 @@ func _button_at(at: Vector2) -> String:
 	if not best.is_empty():
 		return best
 	for name in boxes:
+		if not shoulders and name in ["l1", "r1"]:
+			continue
 		if (boxes[name] as Rect2).grow(0.012 * view.y).has_point(at):
 			return name
 	return ""
@@ -306,8 +339,9 @@ func _changed() -> void:
 		if fingers[index]["kind"] == "dpad":
 			stick = fingers[index]["offset"]
 		for name in fingers[index]["names"]:
-			if bits.has(name):
-				now |= 1 << bits[name]
+			for each in COMBINED.get(name, [name]):
+				if bits.has(each):
+					now |= 1 << bits[each]
 	var pressed := now & ~held
 	if pressed != 0:
 		latch |= pressed
@@ -318,7 +352,10 @@ func _changed() -> void:
 
 
 func _is_down(name: String) -> bool:
-	return bits.has(name) and (held & (1 << bits[name])) != 0
+	for each in COMBINED.get(name, [name]):
+		if not bits.has(each) or (held & (1 << bits[each])) == 0:
+			return false
+	return true
 
 
 # ------------------------------------------------------------------------------------------------------------ drawing
@@ -358,8 +395,10 @@ func _draw() -> void:
 
 	# Shoulders and Select / Start.
 	var font := ThemeDB.fallback_font
-	var labels := {"l1": "L1", "l2": "L2", "r1": "R1", "r2": "R2", "select": "SELECT", "start": "START"}
+	var labels := {"l1": "L1", "r1": "R1", "gear": "GEAR", "select": "SELECT", "start": "START"}
 	for name in boxes:
+		if not shoulders and name in ["l1", "r1"]:
+			continue
 		var box: Rect2 = boxes[name]
 		if _is_down(name):
 			draw_rect(box, fill)
